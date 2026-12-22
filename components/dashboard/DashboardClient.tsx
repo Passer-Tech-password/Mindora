@@ -994,7 +994,7 @@ export function DashboardClient() {
           {/* Grid: left main widgets + right sidebar */}
           <div className="grid gap-6 lg:gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
             {/* LEFT COLUMN */}
-            <div className="space-y-6 lg:space-y-8">
+            <div className="flex flex-col space-y-6 lg:space-y-8">
               {/* Mood Check-in + Daily Affirmation + 14 Day Streak row */}
               <div className="grid gap-6 md:grid-cols-2">
                 {/* MOOD */}
@@ -1307,7 +1307,7 @@ export function DashboardClient() {
               </div>
 
               {/* CALMING AUDIO + SAVED FOR LATER */}
-              <div className="grid gap-6 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+              <div className="grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
                 {/* Audio */}
                 <section
                   ref={audioSectionRef}
@@ -1722,9 +1722,9 @@ export function DashboardClient() {
                   </div>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   {visiblePosts.length === 0 ? (
-                    <div className="sm:col-span-2 2xl:col-span-3 rounded-2xl bg-softLavender/50 p-8 text-center">
+                    <div className="sm:col-span-2 xl:col-span-3 rounded-2xl bg-softLavender/50 p-8 text-center">
                       <p className="text-[13.5px] font-semibold text-brandText">
                         {feedTab === "Following"
                           ? "You haven't posted yet."
@@ -1758,8 +1758,8 @@ export function DashboardClient() {
                             <div className="h-8 w-8 rounded-full bg-lavender flex items-center justify-center">
                               <UserCircle2 className="h-5 w-5 text-brightPurple/80" />
                             </div>
-                            <div className="leading-tight">
-                              <div className="text-[13px] font-semibold text-brandText">
+                            <div className="min-w-0 leading-tight">
+                              <div className="text-[13px] font-semibold text-brandText truncate">
                                 {post.authorName ?? "Anonymous"}
                               </div>
                               <div className="text-[11px] text-brandSecondaryText">
@@ -1767,7 +1767,7 @@ export function DashboardClient() {
                               </div>
                             </div>
                           </div>
-                          <p className="text-[13.5px] text-brandText leading-relaxed mb-4">
+                          <p className="text-[13.5px] text-brandText leading-relaxed mb-4 break-words">
                             {post.content}
                           </p>
                           <div className="flex items-center justify-between">

@@ -174,7 +174,7 @@ export function MoodHistoryClient() {
               <div className="text-[12px] font-medium uppercase tracking-wide text-brandSecondaryText">
                 {stat.label}
               </div>
-              <div className="mt-2 text-2xl font-bold text-brandText">
+              <div className="mt-2 text-2xl font-bold text-brandText break-words">
                 {stat.value}
               </div>
             </div>
@@ -274,7 +274,7 @@ export function MoodHistoryClient() {
                 ? `${formatDateTime(record.createdAt)} — ${record.label}`
                 : `${weekdayFormatter.format(day)}: no check-in`;
               return (
-                <div key={dayKey(day)} className="flex flex-col items-center gap-1.5">
+                <div key={dayKey(day)} className="flex shrink-0 flex-col items-center gap-1.5">
                   <div
                     role="img"
                     aria-label={label}

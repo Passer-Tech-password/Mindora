@@ -123,7 +123,7 @@ export function ProfileClient() {
 
         <div className="grid gap-6 md:gap-8 lg:grid-cols-5">
           <div className="lg:col-span-2 space-y-6">
-            <div className="relative rounded-3xl bg-gradient-to-br from-deepPurple via-primaryPurple to-brightPurple text-offWhite p-8 shadow-glow overflow-hidden">
+            <div className="relative rounded-3xl bg-gradient-to-br from-deepPurple via-primaryPurple to-brightPurple text-offWhite p-6 sm:p-8 shadow-glow overflow-hidden">
               <div
                 aria-hidden
                 className="pointer-events-none absolute -top-20 -right-10 h-48 w-48 rounded-full bg-softGold/20 blur-3xl"
@@ -146,7 +146,7 @@ export function ProfileClient() {
                     {initials}
                   </div>
                 )}
-                <h2 className="text-2xl font-semibold tracking-tight">
+                <h2 className="text-2xl font-semibold tracking-tight break-words">
                   {user.fullName || user.email}
                 </h2>
                 <p className="mt-1.5 text-sm text-lavender/85 break-all">
@@ -197,10 +197,10 @@ export function ProfileClient() {
           <div className="lg:col-span-3">
             <form
               onSubmit={onSave}
-              className="rounded-3xl bg-white border border-softLavender/70 p-8 shadow-card"
+              className="rounded-3xl bg-white border border-softLavender/70 p-6 sm:p-8 shadow-card"
             >
-              <div className="flex items-center justify-between mb-8 gap-4">
-                <div>
+              <div className="flex flex-wrap items-center justify-between mb-8 gap-4">
+                <div className="min-w-0">
                   <h3 className="text-xl font-semibold text-brandText tracking-tight">
                     Personal Information
                   </h3>

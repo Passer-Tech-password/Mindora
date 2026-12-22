@@ -123,7 +123,7 @@ export function SavedClient() {
         <div
           role="tablist"
           aria-label="Saved content type"
-          className="flex items-center gap-1 rounded-2xl bg-softLavender/60 p-1 mb-6 w-fit"
+          className="flex w-full items-center gap-1 rounded-2xl bg-softLavender/60 p-1 mb-6 overflow-x-auto sm:w-fit"
         >
           {TABS.map((tab, index) => {
             const selected = index === tabIndex;
@@ -141,7 +141,7 @@ export function SavedClient() {
                 tabIndex={selected ? 0 : -1}
                 onClick={() => setTabIndex(index)}
                 onKeyDown={(e) => onTabKeyDown(e, index)}
-                className={`px-4 py-2 rounded-xl text-sm font-medium transition ${
+                className={`shrink-0 whitespace-nowrap px-4 py-2 rounded-xl text-sm font-medium transition ${
                   selected
                     ? "bg-white text-brightPurple shadow-card"
                     : "text-brandSecondaryText hover:text-brandText"
