@@ -9,6 +9,7 @@ import {
   firebaseDeleteUser,
   firebaseSendPasswordReset,
   firebaseUpdateDisplayName,
+  firebaseUpdatePhotoURL,
   getFirebase,
   isEmailPasswordSignInAvailable,
   subscribeToAuthState,
@@ -17,19 +18,23 @@ import {
   callables,
   type MoodRecord,
   type SavedItemRecord as FunctionsSavedItemRecord,
+  type UserProfileRecord,
   type UserSettings,
 } from "@/lib/firebase/functions";
 import {
   createMoodRecord,
   deleteUserData,
+  fetchAllUserProfiles,
   fetchMoodHistory,
   fetchSavedItems,
+  fetchUserProfile,
   fetchUserSettings,
+  persistUserProfile,
   persistUserSettings,
   toggleSavedItemRecord,
 } from "@/lib/firebase/userData";
 
-export type { UserSettings };
+export type { UserSettings, UserProfileRecord };
 
 export type SavedItemRecord = FunctionsSavedItemRecord;
 
@@ -167,6 +172,17 @@ interface AuthContextValue {
   getSettings: () => Promise<UserSettings>;
   updateSettings: (settings: UserSettings) => Promise<UserSettings>;
   deleteAccount: () => Promise<void>;
+
+  // Profile (photo, country, state)
+  profile: UserProfileRecord | null;
+  profileLoaded: boolean;
+  getUserProfile: () => Promise<UserProfileRecord | null>;
+  saveUserProfile: (patch: {
+    photoURL?: string | null;
+    country?: string | null;
+    state?: string | null;
+  }) => Promise<UserProfileRecord>;
+  listUserProfiles: () => Promise<UserProfileRecord[]>;
 
   // Admin-only data APIs
   getAdminStats: () => Promise<AdminStats>;
@@ -385,6 +401,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = React.useState<MindoraUser | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [profile, setProfile] = React.useState<UserProfileRecord | null>(null);
+  const [profileLoaded, setProfileLoaded] = React.useState(false);
 
   const normalise = React.useCallback((u: MindoraUser | null): MindoraUser | null => {
     if (!u) return null;
@@ -431,6 +449,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubscribe();
     };
   }, [normalise]);
+
+  /* Load the Firestore profile (photo, country, state) for the signed-in user. */
+  React.useEffect(() => {
+    const uid = user?.id;
+    if (!uid) {
+      setProfile(null);
+      setProfileLoaded(false);
+      return;
+    }
+    let active = true;
+    setProfileLoaded(false);
+    (async () => {
+      try {
+        const loaded = await fetchUserProfile(uid);
+        if (active) setProfile(loaded);
+      } catch {
+        if (active) setProfile(null);
+      } finally {
+        if (active) setProfileLoaded(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   const login = React.useCallback(
     async (email: string, password: string): Promise<MindoraUser> => {
@@ -622,6 +665,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await firebaseDeleteUser();
     setUser(null);
   }, [user?.id]);
+
+  const getUserProfile = React.useCallback(async (): Promise<UserProfileRecord | null> => {
+    const uid = user?.id;
+    if (!uid) throw new Error("Please sign in to view your profile.");
+    const loaded = await fetchUserProfile(uid);
+    setProfile(loaded);
+    setProfileLoaded(true);
+    return loaded;
+  }, [user?.id]);
+
+  const saveUserProfile = React.useCallback(
+    async (patch: {
+      photoURL?: string | null;
+      country?: string | null;
+      state?: string | null;
+    }): Promise<UserProfileRecord> => {
+      const uid = user?.id;
+      if (!uid) throw new Error("Please sign in to update your profile.");
+      const saved = await persistUserProfile(uid, {
+        displayName: user?.fullName || user?.email || "",
+        email: user?.email || "",
+        ...patch,
+      });
+      if (typeof patch.photoURL === "string" && patch.photoURL) {
+        try {
+          await firebaseUpdatePhotoURL(patch.photoURL);
+        } catch {
+          /* non-fatal: the Firestore profile already holds the photo */
+        }
+        setUser((prev) => (prev ? { ...prev, avatar: patch.photoURL! } : prev));
+      }
+      setProfile(saved);
+      setProfileLoaded(true);
+      return saved;
+    },
+    [user?.id, user?.fullName, user?.email]
+  );
+
+  const listUserProfiles = React.useCallback(async (): Promise<UserProfileRecord[]> => {
+    try {
+      return await fetchAllUserProfiles();
+    } catch {
+      return [];
+    }
+  }, []);
 
   /* ---------------- Admin data ------------------ */
 
@@ -856,6 +944,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     getSettings,
     updateSettings,
     deleteAccount,
+    profile,
+    profileLoaded,
+    getUserProfile,
+    saveUserProfile,
+    listUserProfiles,
     getAdminStats,
     listUsers,
     deleteUser,

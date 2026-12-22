@@ -25,7 +25,12 @@ import {
   type QueryConstraint,
 } from "firebase/firestore";
 import { getFirebaseFirestore } from "./config";
-import type { MoodRecord, SavedItemRecord, UserSettings } from "./functions";
+import type {
+  MoodRecord,
+  SavedItemRecord,
+  UserProfileRecord,
+  UserSettings,
+} from "./functions";
 
 const USER_SETTINGS = "userSettings";
 const MOODS = "moods";
@@ -269,6 +274,107 @@ export async function fetchSavedItems(
     })
     .sort(byNewestFirst)
     .slice(0, Math.min(opts?.maxRecords ?? 100, 500));
+}
+
+/* ---------------------------- User profile ------------------------------ */
+/* One document per user in the `users` collection, keyed by the Auth uid.
+ * Holds the profile photo (Cloudinary URL), country and state captured by the
+ * first-login prompt and editable later from the Profile page. Firestore rules
+ * let the owner read/write their own doc and admins read every doc. */
+
+function toIsoStringOrUndefined(value: unknown): string | undefined {
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (typeof value === "string" && value) return value;
+  return undefined;
+}
+
+function normalizeProfile(uid: string, raw: unknown): UserProfileRecord {
+  const input = (raw ?? {}) as Partial<UserProfileRecord>;
+  return {
+    id: uid,
+    displayName: typeof input.displayName === "string" ? input.displayName : "",
+    email: typeof input.email === "string" ? input.email : "",
+    photoURL: typeof input.photoURL === "string" && input.photoURL ? input.photoURL : undefined,
+    country: typeof input.country === "string" && input.country ? input.country : undefined,
+    state: typeof input.state === "string" && input.state ? input.state : undefined,
+    profileCompleted: coerceBoolean(input.profileCompleted, false),
+    createdAt: toIsoStringOrUndefined(input.createdAt),
+    updatedAt: toIsoStringOrUndefined(input.updatedAt),
+  };
+}
+
+export async function fetchUserProfile(uid: string): Promise<UserProfileRecord | null> {
+  const db = requireDb();
+  const snapshot = await getDoc(doc(db, USERS, uid));
+  if (!snapshot.exists()) return null;
+  return normalizeProfile(uid, snapshot.data());
+}
+
+export async function persistUserProfile(
+  uid: string,
+  patch: {
+    displayName?: string;
+    email?: string;
+    photoURL?: string | null;
+    country?: string | null;
+    state?: string | null;
+  }
+): Promise<UserProfileRecord> {
+  const db = requireDb();
+  const ref = doc(db, USERS, uid);
+  const existingSnap = await getDoc(ref);
+  const existing = existingSnap.exists()
+    ? normalizeProfile(uid, existingSnap.data())
+    : null;
+
+  const photoURL =
+    patch.photoURL === null
+      ? undefined
+      : patch.photoURL ?? existing?.photoURL;
+  const country =
+    patch.country === null ? undefined : patch.country ?? existing?.country;
+  const state = patch.state === null ? undefined : patch.state ?? existing?.state;
+  const displayName = patch.displayName ?? existing?.displayName ?? "";
+  const email = patch.email ?? existing?.email ?? "";
+
+  const merged: UserProfileRecord = {
+    id: uid,
+    displayName,
+    email,
+    photoURL,
+    country,
+    state,
+    profileCompleted: Boolean(photoURL && country && state),
+  };
+
+  const payload: Record<string, unknown> = {
+    displayName,
+    email,
+    photoURL: photoURL ?? null,
+    country: country ?? null,
+    state: state ?? null,
+    profileCompleted: merged.profileCompleted,
+    updatedAt: serverTimestamp(),
+  };
+  if (!existing) payload.createdAt = serverTimestamp();
+
+  await setDoc(ref, payload, { merge: true });
+  return merged;
+}
+
+export async function fetchAllUserProfiles(
+  maxRecords = 500
+): Promise<UserProfileRecord[]> {
+  const db = requireDb();
+  const snapshot = await getDocs(query(collection(db, USERS)));
+  return snapshot.docs
+    .map((entry) => normalizeProfile(entry.id, entry.data()))
+    .sort((a, b) =>
+      (b.updatedAt ?? b.createdAt ?? "").localeCompare(
+        a.updatedAt ?? a.createdAt ?? ""
+      )
+    )
+    .slice(0, maxRecords);
 }
 
 /* ---------------------------- Account deletion --------------------------- */

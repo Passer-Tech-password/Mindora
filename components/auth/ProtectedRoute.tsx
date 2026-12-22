@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuth } from "./AuthContext";
 import { Button } from "@/components/ui/Button";
+import { ProfileOnboardingPrompt } from "@/components/dashboard/ProfileOnboardingModal";
 import { Loader2, LockKeyhole, ArrowRight } from "lucide-react";
 
 interface ProtectedRouteProps {
@@ -67,5 +68,10 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     );
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      <ProfileOnboardingPrompt />
+      {children}
+    </>
+  );
 }

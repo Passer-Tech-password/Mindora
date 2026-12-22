@@ -373,6 +373,18 @@ export interface UserSettings {
   };
 }
 
+export interface UserProfileRecord {
+  id: string;
+  displayName: string;
+  email: string;
+  photoURL?: string;
+  country?: string;
+  state?: string;
+  profileCompleted: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface BlogPostRecord {
   id: string;
   title: string;

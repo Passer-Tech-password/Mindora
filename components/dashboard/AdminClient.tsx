@@ -36,7 +36,7 @@ import {
   Crown as CrownIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { useAuth, AdminStats } from "@/components/auth/AuthContext";
+import { useAuth, AdminStats, type UserProfileRecord } from "@/components/auth/AuthContext";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 

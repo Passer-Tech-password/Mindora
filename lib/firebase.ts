@@ -176,6 +176,14 @@ export async function firebaseUpdateDisplayName(name: string): Promise<void> {
   await updateProfile(current, { displayName: name });
 }
 
+export async function firebaseUpdatePhotoURL(photoURL: string): Promise<void> {
+  const { auth, configured } = getFirebase();
+  if (!configured || !auth || typeof window === "undefined") return;
+  const current = auth.currentUser;
+  if (!current) return;
+  await updateProfile(current, { photoURL });
+}
+
 export async function firebaseDeleteUser(): Promise<void> {
   const { auth, configured } = getFirebase();
   if (!configured || !auth || typeof window === "undefined") {
