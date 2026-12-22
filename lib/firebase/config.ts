@@ -15,47 +15,35 @@ let firestore: Firestore | null = null;
 let storage: FirebaseStorage | null = null;
 let initialized = false;
 
-const requiredKeys = [
-  "NEXT_PUBLIC_FIREBASE_API_KEY",
-  "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN",
-  "NEXT_PUBLIC_FIREBASE_PROJECT_ID",
-  "NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET",
-  "NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID",
-  "NEXT_PUBLIC_FIREBASE_APP_ID",
-] as const;
-
-type EnvKey = (typeof requiredKeys)[number];
-
 function readConfig(): FirebaseOptions | null {
-  if (typeof window === "undefined") {
-    const env = process.env as Partial<Record<EnvKey, string>>;
-    const missing = requiredKeys.filter((k) => !env[k]);
-    if (missing.length > 0) return null;
-    return {
-      apiKey: env.NEXT_PUBLIC_FIREBASE_API_KEY,
-      authDomain: env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-      projectId: env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-      storageBucket: env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-      messagingSenderId: env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-      appId: env.NEXT_PUBLIC_FIREBASE_APP_ID,
-    };
+  // These must be written as static `process.env.NEXT_PUBLIC_*` accesses so
+  // Next.js can inline them into the client bundle. Dynamic lookups such as
+  // `process.env[key]` are NOT inlined and resolve to undefined in the browser.
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+  const authDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN;
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+  const storageBucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
+  const messagingSenderId = process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID;
+  const appId = process.env.NEXT_PUBLIC_FIREBASE_APP_ID;
+
+  if (
+    !apiKey ||
+    !authDomain ||
+    !projectId ||
+    !storageBucket ||
+    !messagingSenderId ||
+    !appId
+  ) {
+    return null;
   }
-  const win = window as unknown as { __ENV__?: Partial<Record<EnvKey, string>> };
-  const env: Partial<Record<EnvKey, string>> = {};
-  for (const k of requiredKeys) {
-    const v =
-      win.__ENV__?.[k] ??
-      (process.env as Partial<Record<EnvKey, string>>)[k];
-    if (!v) return null;
-    env[k] = v;
-  }
+
   return {
-    apiKey: env.NEXT_PUBLIC_FIREBASE_API_KEY!,
-    authDomain: env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN!,
-    projectId: env.NEXT_PUBLIC_FIREBASE_PROJECT_ID!,
-    storageBucket: env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET!,
-    messagingSenderId: env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID!,
-    appId: env.NEXT_PUBLIC_FIREBASE_APP_ID!,
+    apiKey,
+    authDomain,
+    projectId,
+    storageBucket,
+    messagingSenderId,
+    appId,
   };
 }
 
