@@ -793,21 +793,21 @@ export function DashboardClient() {
                     onClick={() => setNotifOpen(false)}
                     className="fixed inset-0 z-30 cursor-default"
                   />
-                  <div className="absolute right-0 top-[calc(100%+0.5rem)] z-40 w-80 max-w-[85vw] rounded-2xl border border-lavender/60 bg-white shadow-card overflow-hidden">
-                    <div className="flex items-center justify-between px-4 py-3 border-b border-lavender/40">
+                  <div className="fixed inset-x-3 top-20 z-40 rounded-2xl border border-lavender/60 bg-white shadow-card overflow-hidden sm:absolute sm:left-auto sm:right-0 sm:top-[calc(100%+0.5rem)] sm:w-80">
+                    <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-lavender/40">
                       <span className="text-sm font-semibold text-brandText">
                         Notifications
                       </span>
                       <button
                         type="button"
                         onClick={() => setNotificationsRead(true)}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-brightPurple hover:text-primaryPurple"
+                        className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-brightPurple hover:text-primaryPurple"
                       >
                         <Check className="h-3.5 w-3.5" />
                         Mark all read
                       </button>
                     </div>
-                    <ul className="max-h-80 overflow-y-auto py-1">
+                    <ul className="max-h-[60vh] overflow-y-auto py-1 sm:max-h-80">
                       {notifications.map((n) => (
                         <li key={n.id}>
                           <button
