@@ -93,5 +93,29 @@ service cloud.firestore {
       allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create, update, delete: if false;
     }
+
+    // -------------------- Per-user data (written by the signed-in owner) --------------------
+    // These three collections back the Settings, Saved Content and Mood
+    // History pages directly from the browser, so the owner is the only
+    // principal allowed to read or write their own documents.
+    match /userSettings/{uid} {
+      allow read, write: if isSignedIn() && isOwnUser(uid);
+    }
+
+    match /moods/{moodId} {
+      allow read, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    match /savedItems/{itemId} {
+      allow read, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+    }
   }
 }

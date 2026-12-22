@@ -111,20 +111,24 @@ function Toggle({
   return (
     <label
       htmlFor={id}
-      className="flex items-center justify-between cursor-pointer gap-4 w-full"
+      className={`flex items-center justify-between gap-4 w-full ${
+        disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+      }`}
     >
       <span className="text-sm md:text-[15px] text-brandText/85">{label}</span>
       <span className="relative inline-flex h-7 w-12 items-center shrink-0">
         <input
           id={id}
           type="checkbox"
+          role="switch"
+          aria-checked={checked}
           checked={checked}
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
           className="peer sr-only"
         />
-        <span className="peer-checked:bg-brightPurple peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-brightPurple/30 h-7 w-12 rounded-full bg-lavender/60 transition-colors cursor-pointer peer-disabled:cursor-not-allowed peer-disabled:opacity-60" />
-        <span className="peer-checked:translate-x-6 left-0.5 top-0.5 h-6 w-6 translate-x-0 rounded-full bg-white shadow-soft transition-transform" />
+        <span className="absolute inset-0 h-7 w-12 rounded-full bg-lavender/60 transition-colors peer-checked:bg-brightPurple peer-focus-visible:ring-2 peer-focus-visible:ring-brightPurple/30 peer-disabled:opacity-60" />
+        <span className="pointer-events-none absolute left-0.5 top-0.5 h-6 w-6 rounded-full bg-white shadow-soft transition-transform peer-checked:translate-x-5" />
       </span>
     </label>
   );

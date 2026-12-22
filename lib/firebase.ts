@@ -3,6 +3,7 @@ import {
   browserLocalPersistence,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
+  deleteUser,
   getAuth,
   GoogleAuthProvider,
   inMemoryPersistence,
@@ -173,6 +174,31 @@ export async function firebaseUpdateDisplayName(name: string): Promise<void> {
   const current = auth.currentUser;
   if (!current) return;
   await updateProfile(current, { displayName: name });
+}
+
+export async function firebaseDeleteUser(): Promise<void> {
+  const { auth, configured } = getFirebase();
+  if (!configured || !auth || typeof window === "undefined") {
+    throw new Error("Account deletion isn't available right now.");
+  }
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error("Please sign in again before deleting your account.");
+  }
+  try {
+    await deleteUser(current);
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code ?? "")
+        : "";
+    if (code === "auth/requires-recent-login") {
+      throw new Error(
+        "For security, please sign out and sign back in, then try deleting your account again."
+      );
+    }
+    throw err;
+  }
 }
 
 export async function firebaseSendPasswordReset(email: string): Promise<void> {

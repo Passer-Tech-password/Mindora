@@ -6,6 +6,7 @@ import {
   firebaseSignUp,
   firebaseSignInWithGoogle,
   firebaseSignOut,
+  firebaseDeleteUser,
   firebaseSendPasswordReset,
   firebaseUpdateDisplayName,
   getFirebase,
@@ -18,6 +19,15 @@ import {
   type SavedItemRecord as FunctionsSavedItemRecord,
   type UserSettings,
 } from "@/lib/firebase/functions";
+import {
+  createMoodRecord,
+  deleteUserData,
+  fetchMoodHistory,
+  fetchSavedItems,
+  fetchUserSettings,
+  persistUserSettings,
+  toggleSavedItemRecord,
+} from "@/lib/firebase/userData";
 
 export type { UserSettings };
 
@@ -591,28 +601,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const getSettings = React.useCallback(async (): Promise<UserSettings> => {
-    const result = await callables.userGetSettings();
-    if (result.status === "ok" && result.data) return result.data;
-    throw new Error(result.error ?? "Unable to load your settings right now.");
-  }, []);
+    const uid = user?.id;
+    if (!uid) throw new Error("Please sign in to view your settings.");
+    return fetchUserSettings(uid);
+  }, [user?.id]);
 
   const updateSettings = React.useCallback(
     async (settings: UserSettings): Promise<UserSettings> => {
-      const result = await callables.userUpdateSettings({ settings });
-      if (result.status === "ok" && result.data) return result.data;
-      throw new Error(result.error ?? "Unable to save your settings right now.");
+      const uid = user?.id;
+      if (!uid) throw new Error("Please sign in to save your settings.");
+      return persistUserSettings(uid, settings);
     },
-    []
+    [user?.id]
   );
 
   const deleteAccount = React.useCallback(async () => {
-    const result = await callables.userDeleteAccount();
-    if (result.status !== "ok") {
-      throw new Error(result.error ?? "Unable to delete your account right now.");
-    }
-    await firebaseSignOut();
+    const uid = user?.id;
+    if (!uid) throw new Error("Please sign in to delete your account.");
+    await deleteUserData(uid);
+    await firebaseDeleteUser();
     setUser(null);
-  }, []);
+  }, [user?.id]);
 
   /* ---------------- Admin data ------------------ */
 
@@ -727,20 +736,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const saveMoodCheckIn = React.useCallback(
     async (data: { label: string; emoji: string; note?: string }): Promise<MoodRecord> => {
-      const result = await callables.userSaveMood(data);
-      if (result.status === "ok" && result.data) return result.data;
-      throw new Error(result.error ?? "Unable to save your check-in right now.");
+      const uid = user?.id;
+      if (!uid) throw new Error("Please sign in to save a check-in.");
+      return createMoodRecord(uid, data);
     },
-    []
+    [user?.id]
   );
 
   const getMoodHistory = React.useCallback(
     async (opts?: { limit?: number }): Promise<MoodRecord[]> => {
-      const result = await callables.userGetMoodHistory({ limit: opts?.limit ?? 60 });
-      if (result.status === "ok" && result.data) return result.data;
-      return [];
+      const uid = user?.id;
+      if (!uid) return [];
+      return fetchMoodHistory(uid, opts?.limit ?? 60);
     },
-    []
+    [user?.id]
   );
 
   const toggleSavedItem = React.useCallback(
@@ -751,11 +760,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       category?: string;
       gradient?: string;
     }): Promise<{ saved: boolean; itemId: string }> => {
-      const result = await callables.userToggleSavedItem(data);
-      if (result.status === "ok" && result.data) return result.data;
-      throw new Error(result.error ?? "Unable to update your saved items right now.");
+      const uid = user?.id;
+      if (!uid) throw new Error("Please sign in to save items.");
+      return toggleSavedItemRecord(uid, data);
     },
-    []
+    [user?.id]
   );
 
   const getSavedItems = React.useCallback(
@@ -763,14 +772,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       kind?: "affirmation" | "audio" | "article";
       limit?: number;
     }): Promise<SavedItemRecord[]> => {
-      const result = await callables.userGetSavedItems({
-        kind: opts?.kind,
-        limit: opts?.limit ?? 100,
-      });
-      if (result.status === "ok" && result.data) return result.data;
-      return [];
+      const uid = user?.id;
+      if (!uid) return [];
+      return fetchSavedItems(uid, { kind: opts?.kind, maxRecords: opts?.limit ?? 100 });
     },
-    []
+    [user?.id]
   );
 
   /* ---------------- Community APIs ---------------- */

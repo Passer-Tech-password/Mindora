@@ -37,6 +37,7 @@ import {
   Plus,
   Flower2,
   Menu,
+  Check,
   X,
 } from "lucide-react";
 
@@ -61,13 +62,22 @@ const MOODS = [
 ];
 
 const AUDIO_ICONS = [
-  { label: "Rain", icon: "💧", bg: "linear-gradient(135deg,#3B1F6B,#5B3FA8)" },
-  { label: "Ocean", icon: "🌊", bg: "linear-gradient(135deg,#4B6BFF,#5B3FA8)" },
-  { label: "Forest", icon: "🌲", bg: "linear-gradient(135deg,#14532D,#1E6F5C)" },
-  { label: "Night", icon: "🌙", bg: "linear-gradient(135deg,#1a0f30,#3B1F6B)" },
-  { label: "Breathing", icon: "🫧", bg: "linear-gradient(135deg,#5B3FA8,#8B5CF6)" },
-  { label: "Piano", icon: "🎵", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)" },
+  { label: "Rain", icon: "💧", bg: "linear-gradient(135deg,#3B1F6B,#5B3FA8)", title: "Rain Sounds", sub: "Deep relaxation", minutes: 10 },
+  { label: "Ocean", icon: "🌊", bg: "linear-gradient(135deg,#4B6BFF,#5B3FA8)", title: "Ocean Waves", sub: "Calm and steady", minutes: 12 },
+  { label: "Forest", icon: "🌲", bg: "linear-gradient(135deg,#14532D,#1E6F5C)", title: "Forest Ambience", sub: "Focus and grounding", minutes: 15 },
+  { label: "Night", icon: "🌙", bg: "linear-gradient(135deg,#1a0f30,#3B1F6B)", title: "Night Sounds", sub: "Drift into sleep", minutes: 20 },
+  { label: "Breathing", icon: "🫧", bg: "linear-gradient(135deg,#5B3FA8,#8B5CF6)", title: "Guided Breathing", sub: "4-7-8 reset", minutes: 8 },
+  { label: "Piano", icon: "🎵", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)", title: "Soft Piano", sub: "Gentle meditation", minutes: 30 },
 ];
+
+/* 4-7-8 breathing cycle used by the 2-minute reset */
+const RESET_TOTAL_SECONDS = 120;
+const BREATH_CYCLE_SECONDS = 19;
+
+function formatClock(totalSeconds: number) {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
+}
 
 const SAVED_TABS = ["Affirmations", "Audio", "Articles"] as const;
 
@@ -140,9 +150,22 @@ export function DashboardClient() {
   const [savedSaved, setSavedSaved] = React.useState<Record<number, boolean>>({});
   const [likedAffirmation, setLikedAffirmation] = React.useState(false);
   const [savedAffirmation, setSavedAffirmation] = React.useState(false);
-  const [audioPlaying, setAudioPlaying] = React.useState(true);
-  const [audioProgress, setAudioProgress] = React.useState(34);
+  const [audioPlaying, setAudioPlaying] = React.useState(false);
+  const [audioProgress, setAudioProgress] = React.useState(0);
   const [volume, setVolume] = React.useState(70);
+  const [activeAudioIdx, setActiveAudioIdx] = React.useState(0);
+  const [audioPlaylistOpen, setAudioPlaylistOpen] = React.useState(false);
+
+  const [notifOpen, setNotifOpen] = React.useState(false);
+  const [notificationsRead, setNotificationsRead] = React.useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = React.useState(false);
+
+  const [resetOpen, setResetOpen] = React.useState(false);
+  const [resetRunning, setResetRunning] = React.useState(false);
+  const [resetElapsed, setResetElapsed] = React.useState(0);
+
+  const audioSectionRef = React.useRef<HTMLElement | null>(null);
+  const affirmationSectionRef = React.useRef<HTMLElement | null>(null);
 
   const [dailyAffirmation, setDailyAffirmation] =
     React.useState<DailyAffirmationType | null>(null);
@@ -164,13 +187,53 @@ export function DashboardClient() {
   ] as const;
 
   React.useEffect(() => {
-    if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSidebarOpen(false);
+      if (e.key !== "Escape") return;
+      setSidebarOpen(false);
+      setNotifOpen(false);
+      setProfileMenuOpen(false);
+      setAudioPlaylistOpen(false);
+      setResetOpen(false);
+      setResetRunning(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sidebarOpen]);
+  }, []);
+
+  /* Advance the currently playing audio track */
+  const audioDurationSec = React.useMemo(
+    () => AUDIO_ICONS[activeAudioIdx].minutes * 60,
+    [activeAudioIdx]
+  );
+
+  React.useEffect(() => {
+    if (!audioPlaying) return;
+    const id = window.setInterval(() => {
+      setAudioProgress((p) => Math.min(100, p + 100 / audioDurationSec));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [audioPlaying, audioDurationSec, activeAudioIdx]);
+
+  React.useEffect(() => {
+    if (audioProgress < 100) return;
+    setActiveAudioIdx((i) => (i + 1) % AUDIO_ICONS.length);
+    setAudioProgress(0);
+  }, [audioProgress]);
+
+  /* Drive the 2-minute reset countdown */
+  React.useEffect(() => {
+    if (!resetRunning) return;
+    const id = window.setInterval(() => {
+      setResetElapsed((s) => {
+        if (s + 1 >= RESET_TOTAL_SECONDS) {
+          setResetRunning(false);
+          return RESET_TOTAL_SECONDS;
+        }
+        return s + 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [resetRunning]);
 
   /* Load initial dynamic data from backend */
   React.useEffect(() => {
@@ -263,6 +326,47 @@ export function DashboardClient() {
       }));
     return [...pages, ...saved, ...posts].slice(0, 8);
   }, [searchQuery, savedItems, communityPosts]);
+
+  const notifications = React.useMemo(
+    () => [
+      {
+        id: "streak",
+        title: "Keep your streak alive",
+        body: `You're on a ${user?.stats.currentStreak ?? 0}-day streak. Check in today to keep it going.`,
+        href: "/dashboard",
+      },
+      {
+        id: "affirmation",
+        title: "Your daily affirmation is ready",
+        body: dailyAffirmation?.text ?? "A new affirmation is waiting for you.",
+        href: "/dashboard",
+      },
+      {
+        id: "saved",
+        title: "Revisit your saved content",
+        body: "A few saved items are waiting in your library.",
+        href: "/saved",
+      },
+      {
+        id: "community",
+        title: "The community is active",
+        body: "New posts are waiting in the community feed.",
+        href: "/community",
+      },
+    ],
+    [user?.stats.currentStreak, dailyAffirmation]
+  );
+
+  const visiblePosts = React.useMemo(() => {
+    const list = [...communityPosts];
+    if (feedTab === "Top") {
+      return list.sort((a, b) => b.likesCount - a.likesCount);
+    }
+    if (feedTab === "Recent") {
+      return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+    return list.filter((post) => post.authorId === user?.id);
+  }, [communityPosts, feedTab, user?.id]);
 
   const greeting = user ? greetingFor(user.fullName) : greetingFor("Friend");
 
@@ -374,6 +478,73 @@ export function DashboardClient() {
       /* the user dismissed the share sheet */
     }
   };
+
+  const onShareAffirmation = async () => {
+    if (typeof window === "undefined") return;
+    const text = dailyAffirmation?.text ?? "You are doing better than you think.";
+    const shareUrl = `${window.location.origin}/dashboard`;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({
+          title: "Mindora Daily Affirmation",
+          text,
+          url: shareUrl,
+        });
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(`${text} — ${shareUrl}`);
+      }
+    } catch {
+      /* the user dismissed the share sheet */
+    }
+  };
+
+  const selectAudioTrack = (idx: number) => {
+    setActiveAudioIdx(idx);
+    setAudioProgress(0);
+    setAudioPlaying(true);
+  };
+
+  const onPrevTrack = () => {
+    selectAudioTrack((activeAudioIdx - 1 + AUDIO_ICONS.length) % AUDIO_ICONS.length);
+  };
+
+  const onNextTrack = () => {
+    selectAudioTrack((activeAudioIdx + 1) % AUDIO_ICONS.length);
+  };
+
+  const openReset = () => {
+    setResetElapsed(0);
+    setResetRunning(true);
+    setResetOpen(true);
+  };
+
+  const onQuickAction = (title: string) => {
+    switch (title) {
+      case "Explore Audio":
+        audioSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        break;
+      case "Browse Affirmations":
+        affirmationSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        break;
+      case "Join Community":
+        router.push("/community");
+        break;
+      case "Upgrade to Premium":
+        router.push("/premium");
+        break;
+    }
+  };
+
+  const resetRemaining = Math.max(0, RESET_TOTAL_SECONDS - resetElapsed);
+  const resetComplete = resetElapsed >= RESET_TOTAL_SECONDS;
+  const breathPhase = (() => {
+    const t = resetElapsed % BREATH_CYCLE_SECONDS;
+    if (t < 4) return { label: "Breathe in", scale: 1.25, dur: 4 };
+    if (t < 11) return { label: "Hold", scale: 1.25, dur: 7 };
+    return { label: "Breathe out", scale: 0.75, dur: 8 };
+  })();
 
   const categoryColorFor = (cat: string) => {
     switch (cat) {
@@ -597,19 +768,80 @@ export function DashboardClient() {
             </div>
 
             <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              aria-label="Notifications"
-              className="relative h-11 w-11 rounded-2xl border border-lavender/50 bg-white flex items-center justify-center text-brandSecondaryText hover:text-brandText transition"
-            >
-              <Bell className="h-5 w-5" />
-              <span className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" />
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Notifications"
+                aria-expanded={notifOpen}
+                onClick={() => {
+                  setNotifOpen((o) => !o);
+                  setNotificationsRead(true);
+                  setProfileMenuOpen(false);
+                }}
+                className="relative h-11 w-11 rounded-2xl border border-lavender/50 bg-white flex items-center justify-center text-brandSecondaryText hover:text-brandText transition"
+              >
+                <Bell className="h-5 w-5" />
+                {!notificationsRead && (
+                  <span className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" />
+                )}
+              </button>
+              {notifOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close notifications"
+                    onClick={() => setNotifOpen(false)}
+                    className="fixed inset-0 z-30 cursor-default"
+                  />
+                  <div className="absolute right-0 top-[calc(100%+0.5rem)] z-40 w-80 max-w-[85vw] rounded-2xl border border-lavender/60 bg-white shadow-card overflow-hidden">
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-lavender/40">
+                      <span className="text-sm font-semibold text-brandText">
+                        Notifications
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotificationsRead(true)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-brightPurple hover:text-primaryPurple"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Mark all read
+                      </button>
+                    </div>
+                    <ul className="max-h-80 overflow-y-auto py-1">
+                      {notifications.map((n) => (
+                        <li key={n.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              router.push(n.href);
+                            }}
+                            className="w-full text-left px-4 py-3 hover:bg-softLavender/70 transition"
+                          >
+                            <span className="block text-[13px] font-semibold text-brandText">
+                              {n.title}
+                            </span>
+                            <span className="mt-0.5 block text-[12px] text-brandSecondaryText leading-snug">
+                              {n.body}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </>
+              )}
+            </div>
 
             <div className="relative">
               <button
                 type="button"
                 aria-label="Profile menu"
+                aria-expanded={profileMenuOpen}
+                onClick={() => {
+                  setProfileMenuOpen((o) => !o);
+                  setNotifOpen(false);
+                }}
                 className="flex items-center gap-2 rounded-2xl border border-lavender/50 bg-white py-1 pl-1 pr-3 h-11 hover:bg-softLavender transition-colors"
               >
                 <div className="h-9 w-9 rounded-xl overflow-hidden ring-2 ring-lavender/50 bg-lavender">
@@ -631,6 +863,56 @@ export function DashboardClient() {
                 </div>
                 <ChevronDown className="hidden h-4 w-4 text-brandSecondaryText sm:block" />
               </button>
+              {profileMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close profile menu"
+                    onClick={() => setProfileMenuOpen(false)}
+                    className="fixed inset-0 z-30 cursor-default"
+                  />
+                  <div className="absolute right-0 top-[calc(100%+0.5rem)] z-40 w-60 max-w-[85vw] rounded-2xl border border-lavender/60 bg-white shadow-card overflow-hidden">
+                    <div className="px-4 py-3 border-b border-lavender/40">
+                      <div className="text-[13px] font-semibold text-brandText truncate">
+                        {user.fullName}
+                      </div>
+                      <div className="text-[11px] text-brandSecondaryText truncate">
+                        {user.email}
+                      </div>
+                    </div>
+                    <div className="py-1">
+                      {[
+                        { href: "/profile", label: "My Profile", icon: UserCircle2 },
+                        { href: "/saved", label: "Saved Content", icon: Bookmark },
+                        { href: "/settings", label: "Settings", icon: SettingsIcon },
+                      ].map(({ href, label, icon: Icon }) => (
+                        <Link
+                          key={href}
+                          href={href}
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-3 px-4 py-2.5 text-[13px] font-medium text-brandText hover:bg-softLavender/70 transition"
+                        >
+                          <Icon className="h-4 w-4 text-brandSecondaryText" />
+                          {label}
+                        </Link>
+                      ))}
+                    </div>
+                    <div className="border-t border-lavender/40 py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          void onLogout();
+                        }}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-[13px] font-medium text-red-500 hover:bg-red-50/70 transition"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        Log Out
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
             </div>
           </div>
@@ -792,7 +1074,11 @@ export function DashboardClient() {
                       <p className="mt-1 text-[13px] text-brandSecondaryText leading-snug">
                         Take a breath. You&apos;re allowed to slow down.
                       </p>
-                      <button className="mt-4 inline-flex items-center gap-2 rounded-full bg-brightPurple text-offWhite text-sm font-medium px-4 py-2 hover:bg-primaryPurple transition">
+                      <button
+                        type="button"
+                        onClick={openReset}
+                        className="mt-4 inline-flex items-center gap-2 rounded-full bg-brightPurple text-offWhite text-sm font-medium px-4 py-2 hover:bg-primaryPurple transition"
+                      >
                         Start a 2-Minute Reset
                         <ArrowRight className="h-4 w-4" />
                       </button>
@@ -802,6 +1088,7 @@ export function DashboardClient() {
 
                 {/* DAILY AFFIRMATION */}
                 <section
+                  ref={affirmationSectionRef}
                   className="relative rounded-3xl overflow-hidden shadow-card border border-white/40 p-5 md:p-6 text-offWhite"
                   style={{
                     background:
@@ -887,6 +1174,7 @@ export function DashboardClient() {
                       <button
                         type="button"
                         aria-label="Share affirmation"
+                        onClick={onShareAffirmation}
                         className="h-10 w-10 rounded-full bg-white/15 border border-white/25 text-white flex items-center justify-center hover:bg-white/25 backdrop-blur-sm"
                       >
                         <Share2 className="h-4 w-4" />
@@ -948,6 +1236,7 @@ export function DashboardClient() {
 
                   <button
                     type="button"
+                    onClick={() => router.push("/mood-history")}
                     className="mt-3 w-full flex items-center justify-between rounded-2xl px-3 py-2.5 text-sm font-medium text-brightPurple hover:bg-softLavender/60 transition"
                   >
                     View Details
@@ -989,6 +1278,7 @@ export function DashboardClient() {
                         <button
                           key={title}
                           type="button"
+                          onClick={() => onQuickAction(title)}
                           className="w-full flex items-center gap-3 rounded-2xl bg-white border border-lavender/60 p-3 text-left hover:border-brightPurple/50 hover:shadow-soft transition group"
                         >
                           <span
@@ -1019,7 +1309,10 @@ export function DashboardClient() {
               {/* CALMING AUDIO + SAVED FOR LATER */}
               <div className="grid gap-6 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
                 {/* Audio */}
-                <section className="rounded-3xl bg-white border border-lavender/50 shadow-card p-5 md:p-6">
+                <section
+                  ref={audioSectionRef}
+                  className="relative rounded-3xl bg-white border border-lavender/50 shadow-card p-5 md:p-6"
+                >
                   <div className="flex items-start justify-between mb-5">
                     <div className="flex items-center gap-3">
                       <div className="h-10 w-10 rounded-2xl bg-softLavender flex items-center justify-center text-brightPurple">
@@ -1034,7 +1327,11 @@ export function DashboardClient() {
                         </p>
                       </div>
                     </div>
-                    <button className="text-[12px] font-semibold text-brightPurple flex items-center gap-1 hover:text-primaryPurple">
+                    <button
+                      type="button"
+                      onClick={() => setAudioPlaylistOpen((o) => !o)}
+                      className="text-[12px] font-semibold text-brightPurple flex items-center gap-1 hover:text-primaryPurple"
+                    >
                       View All
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
@@ -1042,11 +1339,13 @@ export function DashboardClient() {
 
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 md:gap-3 mb-5">
                     {AUDIO_ICONS.map((s, idx) => {
-                      const active = idx === 0;
+                      const active = idx === activeAudioIdx;
                       return (
                         <button
                           key={s.label}
                           type="button"
+                          onClick={() => selectAudioTrack(idx)}
+                          aria-pressed={active}
                           className={`group flex flex-col items-center gap-2 rounded-2xl py-3 border transition-all ${
                             active
                               ? "bg-softLavender border-brightPurple/60 shadow-soft"
@@ -1072,18 +1371,15 @@ export function DashboardClient() {
                     <div className="flex items-center gap-3">
                       <div
                         className="h-16 w-20 rounded-2xl overflow-hidden shrink-0"
-                        style={{
-                          background:
-                            "linear-gradient(180deg,#3B1F6B 0%,#1a0f30 100%)",
-                        }}
+                        style={{ background: AUDIO_ICONS[activeAudioIdx].bg }}
                       >
                         <div className="relative w-full h-full flex items-end p-2">
-                          <div className="absolute top-2 left-3 h-6 w-6 rounded-full bg-[#C9B8F3]/80 blur-[1px]" />
+                          <div className="absolute top-2 left-3 h-6 w-6 rounded-full bg-white/40 blur-[1px]" />
                           <div
-                            className="absolute top-3 right-2 text-[10px] text-white/90"
+                            className="absolute top-3 right-2 text-[14px]"
                             aria-hidden
                           >
-                            💧
+                            {AUDIO_ICONS[activeAudioIdx].icon}
                           </div>
                           <svg
                             viewBox="0 0 80 40"
@@ -1093,7 +1389,8 @@ export function DashboardClient() {
                             <path
                               d="M0 32 L15 24 L30 28 L45 16 L60 26 L80 20"
                               fill="none"
-                              stroke="#6D3FE8"
+                              stroke="#ffffff"
+                              strokeOpacity="0.8"
                               strokeWidth="2"
                               strokeLinecap="round"
                             />
@@ -1102,10 +1399,10 @@ export function DashboardClient() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-brandText truncate">
-                          Rain Sounds
+                          {AUDIO_ICONS[activeAudioIdx].title}
                         </div>
                         <div className="text-[12px] text-brandSecondaryText truncate">
-                          Deep relaxation · 10 min
+                          {AUDIO_ICONS[activeAudioIdx].sub} · {AUDIO_ICONS[activeAudioIdx].minutes} min
                         </div>
                         <div className="mt-2 h-1.5 rounded-full bg-lavender/70 overflow-hidden">
                           <div
@@ -1115,12 +1412,9 @@ export function DashboardClient() {
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[10px] text-brandSecondaryText">
                           <span>
-                            0{Math.floor((audioProgress / 100) * 10)}:
-                            {String(
-                              Math.floor(((audioProgress / 100) * 600) % 60)
-                            ).padStart(2, "0")}
+                            {formatClock((audioProgress / 100) * audioDurationSec)}
                           </span>
-                          <span>10:00</span>
+                          <span>{formatClock(audioDurationSec)}</span>
                         </div>
                       </div>
                     </div>
@@ -1130,6 +1424,7 @@ export function DashboardClient() {
                         <button
                           type="button"
                           aria-label="Previous track"
+                          onClick={onPrevTrack}
                           className="h-9 w-9 md:h-10 md:w-10 rounded-full flex items-center justify-center text-brandSecondaryText hover:text-brandText hover:bg-white"
                         >
                           <SkipBack className="h-4 w-4 md:h-5 md:w-5" />
@@ -1161,6 +1456,7 @@ export function DashboardClient() {
                         <button
                           type="button"
                           aria-label="Next track"
+                          onClick={onNextTrack}
                           className="h-9 w-9 md:h-10 md:w-10 rounded-full flex items-center justify-center text-brandSecondaryText hover:text-brandText hover:bg-white"
                         >
                           <SkipForward className="h-4 w-4 md:h-5 md:w-5" />
@@ -1186,7 +1482,13 @@ export function DashboardClient() {
                         <button
                           type="button"
                           aria-label="Playlist"
-                          className="hidden md:flex h-9 w-9 rounded-full items-center justify-center text-brandSecondaryText hover:text-brandText hover:bg-white"
+                          aria-pressed={audioPlaylistOpen}
+                          onClick={() => setAudioPlaylistOpen((o) => !o)}
+                          className={`hidden md:flex h-9 w-9 rounded-full items-center justify-center transition ${
+                            audioPlaylistOpen
+                              ? "text-brightPurple bg-white"
+                              : "text-brandSecondaryText hover:text-brandText hover:bg-white"
+                          }`}
                         >
                           <ListPlus className="h-4 w-4" />
                         </button>
@@ -1206,6 +1508,56 @@ export function DashboardClient() {
                       </div>
                     </div>
                   </div>
+
+                  {audioPlaylistOpen && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Close playlist"
+                        onClick={() => setAudioPlaylistOpen(false)}
+                        className="fixed inset-0 z-30 cursor-default"
+                      />
+                      <div className="absolute right-4 top-16 z-40 w-64 max-w-[85vw] rounded-2xl border border-lavender/60 bg-white shadow-card overflow-hidden">
+                        <div className="px-4 py-3 border-b border-lavender/40 text-sm font-semibold text-brandText">
+                          Playlist
+                        </div>
+                        <ul className="max-h-72 overflow-y-auto py-1">
+                          {AUDIO_ICONS.map((s, idx) => {
+                            const active = idx === activeAudioIdx;
+                            return (
+                              <li key={s.label}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    selectAudioTrack(idx);
+                                    setAudioPlaylistOpen(false);
+                                  }}
+                                  className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition ${
+                                    active
+                                      ? "bg-softLavender text-brightPurple"
+                                      : "text-brandText hover:bg-softLavender/70"
+                                  }`}
+                                >
+                                  <span className="h-8 w-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: s.bg }}>
+                                    {s.icon}
+                                  </span>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block text-[13px] font-semibold truncate">
+                                      {s.title}
+                                    </span>
+                                    <span className="block text-[11px] text-brandSecondaryText truncate">
+                                      {s.minutes} min
+                                    </span>
+                                  </span>
+                                  {active && <Play className="h-3.5 w-3.5" fill="currentColor" />}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    </>
+                  )}
                 </section>
 
                 {/* Saved For Later */}
@@ -1221,7 +1573,11 @@ export function DashboardClient() {
                         </h3>
                       </div>
                     </div>
-                    <button className="text-[12px] font-semibold text-brightPurple flex items-center gap-1 hover:text-primaryPurple">
+                    <button
+                      type="button"
+                      onClick={() => router.push("/saved")}
+                      className="text-[12px] font-semibold text-brightPurple flex items-center gap-1 hover:text-primaryPurple"
+                    >
                       View All
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
@@ -1367,18 +1723,21 @@ export function DashboardClient() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-                  {communityPosts.length === 0 ? (
+                  {visiblePosts.length === 0 ? (
                     <div className="sm:col-span-2 2xl:col-span-3 rounded-2xl bg-softLavender/50 p-8 text-center">
                       <p className="text-[13.5px] font-semibold text-brandText">
-                        No community posts yet.
+                        {feedTab === "Following"
+                          ? "You haven't posted yet."
+                          : "No community posts yet."}
                       </p>
                       <p className="mt-1 text-[12.5px] text-brandSecondaryText">
-                        Be the first to share something kind — tap &ldquo;New
-                        Post&rdquo; to start the conversation.
+                        {feedTab === "Following"
+                          ? "Share your first post — tap \u201cNew Post\u201d to get started."
+                          : "Be the first to share something kind — tap \u201cNew Post\u201d to start the conversation."}
                       </p>
                     </div>
                   ) : (
-                    communityPosts.slice(0, 6).map((post) => {
+                    visiblePosts.slice(0, 6).map((post) => {
                       const liked = !!likedPosts[post.id];
                       const likeCount =
                         postLikeCounts[post.id] ??
@@ -1607,6 +1966,101 @@ export function DashboardClient() {
               >
                 {newPostSubmitting ? "Posting..." : "Share Post"}
               </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Minute Reset Modal */}
+      {resetOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-deepPurple/40 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl bg-white border border-lavender/50 shadow-2xl p-6 sm:p-7">
+            <div className="flex items-start justify-between mb-4">
+              <div>
+                <h3 className="text-lg font-semibold text-brandText">
+                  2-Minute Reset
+                </h3>
+                <p className="text-[12px] text-brandSecondaryText mt-0.5">
+                  Follow the 4-7-8 rhythm. Let your shoulders drop.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close reset"
+                onClick={() => {
+                  setResetOpen(false);
+                  setResetRunning(false);
+                }}
+                className="h-8 w-8 rounded-xl flex items-center justify-center text-brandSecondaryText hover:text-brandText hover:bg-softLavender"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              className="relative rounded-3xl overflow-hidden flex flex-col items-center justify-center py-10"
+              style={{
+                background:
+                  "linear-gradient(150deg,#F3EDFF 0%,#E0E7FF 60%,#EDE9FE 100%)",
+              }}
+            >
+              <div
+                className="h-28 w-28 rounded-full flex items-center justify-center text-offWhite font-semibold text-sm"
+                style={{
+                  background:
+                    "linear-gradient(135deg,#6D3FE8 0%,#5B3FA8 100%)",
+                  transform: `scale(${resetComplete ? 1 : breathPhase.scale})`,
+                  transition: `transform ${breathPhase.dur}s ease-in-out`,
+                  boxShadow: "0 10px 30px rgba(109,63,232,0.3)",
+                }}
+              >
+                {resetComplete ? "Done" : breathPhase.label}
+              </div>
+              <div className="mt-6 text-3xl font-bold text-brandText tracking-tight">
+                {formatClock(resetRemaining)}
+              </div>
+              <div className="text-[12px] text-brandSecondaryText mt-1">
+                {resetComplete ? "Great work — carry this calm with you." : "Time remaining"}
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+              <Button
+                size="md"
+                variant="ghost"
+                className="flex-1 sm:flex-none"
+                onClick={() => {
+                  setResetElapsed(0);
+                  setResetRunning(false);
+                }}
+              >
+                Restart
+              </Button>
+              {resetComplete ? (
+                <Button
+                  size="md"
+                  variant="primary"
+                  className="flex-1 sm:flex-none"
+                  onClick={() => {
+                    setResetOpen(false);
+                    setResetRunning(false);
+                  }}
+                >
+                  Finish
+                </Button>
+              ) : (
+                <Button
+                  size="md"
+                  variant="primary"
+                  className="flex-1 sm:flex-none"
+                  rightIcon={
+                    resetRunning ? undefined : <Play className="h-4 w-4" fill="currentColor" />
+                  }
+                  onClick={() => setResetRunning((r) => !r)}
+                >
+                  {resetRunning ? "Pause" : "Resume"}
+                </Button>
+              )}
             </div>
           </div>
         </div>
