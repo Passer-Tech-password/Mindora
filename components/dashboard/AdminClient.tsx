@@ -35,9 +35,22 @@ import {
   CheckCircle2,
   User,
   Crown as CrownIcon,
+  FileText,
+  Pencil,
+  Trash2,
+  Eye,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { useAuth, AdminStats, type UserProfileRecord } from "@/components/auth/AuthContext";
+import { useAuth, AdminStats, type UserProfileRecord, type CommunityReport } from "@/components/auth/AuthContext";
+import {
+  createBlogPost,
+  deleteBlogPost,
+  fetchAllBlogPosts,
+  updateBlogPost,
+  type BlogPostAdminRecord,
+} from "@/lib/firebase/content";
+import { footerLinks } from "@/constants";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
@@ -327,6 +340,21 @@ export function AdminClient() {
   const [challengeModal, setChallengeModal] = React.useState(false);
   const [confirmToast, setConfirmToast] = React.useState<string | null>(null);
   const [reviewedReports, setReviewedReports] = React.useState<Record<string, "Reviewed" | "Resolved">>({});
+  const [reportFilter, setReportFilter] = React.useState<"All" | CommunityReport["status"]>("All");
+
+  /* ---- website content (blog posts) ---- */
+  const [posts, setPosts] = React.useState<BlogPostAdminRecord[]>([]);
+  const [postsLoading, setPostsLoading] = React.useState(true);
+  const [postsError, setPostsError] = React.useState<string | null>(null);
+  const [postModal, setPostModal] = React.useState(false);
+  const [editingPostId, setEditingPostId] = React.useState<string | null>(null);
+  const [postTitle, setPostTitle] = React.useState("");
+  const [postCategory, setPostCategory] = React.useState("Wellness");
+  const [postAuthor, setPostAuthor] = React.useState("Mindora Team");
+  const [postReadMinutes, setPostReadMinutes] = React.useState(4);
+  const [postExcerpt, setPostExcerpt] = React.useState("");
+  const [postPublished, setPostPublished] = React.useState(true);
+  const [postSaving, setPostSaving] = React.useState(false);
 
   const fetchStats = React.useCallback(async () => {
     setLoading(true);
@@ -360,6 +388,160 @@ export function AdminClient() {
       alive = false;
     };
   }, [listUserProfiles]);
+
+  /* ---- website content: load blog posts straight from Firestore ---- */
+  const loadPosts = React.useCallback(async () => {
+    setPostsLoading(true);
+    setPostsError(null);
+    try {
+      const list = await fetchAllBlogPosts();
+      setPosts(list);
+    } catch (e) {
+      setPostsError(
+        e instanceof Error ? e.message : "We couldn't load website content."
+      );
+    } finally {
+      setPostsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadPosts();
+  }, [loadPosts]);
+
+  const resolvedSitePages = React.useMemo(
+    () => [
+      { href: "/", label: "Home" },
+      ...footerLinks.product,
+      ...footerLinks.company,
+      ...footerLinks.support,
+    ],
+    []
+  );
+
+  const filteredPosts = React.useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return posts;
+    return posts.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.author.toLowerCase().includes(q)
+    );
+  }, [posts, searchQuery]);
+
+  /* ---- community reports ---- */
+  const reportsWithStatus = React.useMemo(
+    () =>
+      (stats?.reports ?? []).map((r) => ({
+        ...r,
+        currentStatus: (reviewedReports[r.id] ?? r.status) as CommunityReport["status"],
+      })),
+    [stats?.reports, reviewedReports]
+  );
+
+  const reportCounts = React.useMemo(
+    () => ({
+      Pending: reportsWithStatus.filter((r) => r.currentStatus === "Pending").length,
+      Reviewed: reportsWithStatus.filter((r) => r.currentStatus === "Reviewed").length,
+      Resolved: reportsWithStatus.filter((r) => r.currentStatus === "Resolved").length,
+    }),
+    [reportsWithStatus]
+  );
+
+  const filteredReports = React.useMemo(
+    () =>
+      reportFilter === "All"
+        ? reportsWithStatus
+        : reportsWithStatus.filter((r) => r.currentStatus === reportFilter),
+    [reportsWithStatus, reportFilter]
+  );
+
+  const setReportStatus = async (reportId: string, status: "Reviewed" | "Resolved") => {
+    try {
+      await reviewReport(reportId, status);
+      setReviewedReports((p) => ({ ...p, [reportId]: status }));
+      setConfirmToast(
+        status === "Resolved" ? "Report marked as resolved." : "Report marked as reviewed."
+      );
+    } catch (e) {
+      setConfirmToast(
+        e instanceof Error ? e.message : "We couldn't update this report right now."
+      );
+    }
+  };
+
+  const openNewPost = () => {
+    setEditingPostId(null);
+    setPostTitle("");
+    setPostCategory("Wellness");
+    setPostAuthor("Mindora Team");
+    setPostReadMinutes(4);
+    setPostExcerpt("");
+    setPostPublished(true);
+    setPostsError(null);
+    setPostModal(true);
+  };
+
+  const openEditPost = (p: BlogPostAdminRecord) => {
+    setEditingPostId(p.id);
+    setPostTitle(p.title);
+    setPostCategory(p.category);
+    setPostAuthor(p.author);
+    setPostReadMinutes(p.readMinutes);
+    setPostExcerpt(p.excerpt);
+    setPostPublished(p.published);
+    setPostsError(null);
+    setPostModal(true);
+  };
+
+  const submitPost = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!postTitle.trim()) return;
+    setPostSaving(true);
+    setPostsError(null);
+    const payload = {
+      title: postTitle,
+      excerpt: postExcerpt,
+      category: postCategory,
+      author: postAuthor,
+      readMinutes: Number(postReadMinutes) || 1,
+      published: postPublished,
+    };
+    try {
+      if (editingPostId) {
+        await updateBlogPost(editingPostId, payload);
+        setConfirmToast("Article updated successfully.");
+      } else {
+        await createBlogPost(payload);
+        setConfirmToast("Article created successfully.");
+      }
+      setPostModal(false);
+      await loadPosts();
+    } catch (err) {
+      setPostsError(
+        err instanceof Error ? err.message : "We couldn't save this article."
+      );
+    } finally {
+      setPostSaving(false);
+    }
+  };
+
+  const onDeletePost = async (p: BlogPostAdminRecord) => {
+    if (typeof window !== "undefined" && !window.confirm(`Delete “${p.title}”? This can’t be undone.`)) {
+      return;
+    }
+    setPostsError(null);
+    try {
+      await deleteBlogPost(p.id);
+      setConfirmToast("Article deleted successfully.");
+      await loadPosts();
+    } catch (err) {
+      setPostsError(
+        err instanceof Error ? err.message : "We couldn't delete this article."
+      );
+    }
+  };
 
   React.useEffect(() => {
     if (!mobileOpen) return;
@@ -420,6 +602,15 @@ export function AdminClient() {
         (u.state ?? "").toLowerCase().includes(q)
     );
   }, [mergedUsers, searchQuery]);
+
+  /* ---- subscription metrics ---- */
+  const premiumUsers = React.useMemo(
+    () => mergedUsers.filter((u) => u.plan === "premium"),
+    [mergedUsers]
+  );
+  const subMonthly = stats?.subscriptions.monthly ?? 0;
+  const subYearly = stats?.subscriptions.yearly ?? 0;
+  const subTotal = subMonthly + subYearly;
 
   /* ---- actions ---- */
   const onLogout = async () => {
@@ -1160,11 +1351,496 @@ export function AdminClient() {
                 </div>
               )}
 
+              {active === "Subscriptions" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex items-center justify-between mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Subscriptions</div>
+                        <div className="text-xs text-brandText/60">
+                          Track premium plans, revenue, trials, and churn
+                        </div>
+                      </div>
+                      <Button className="rounded-xl h-9" onClick={() => void fetchStats()} disabled={loading}>
+                        <TrendingUp className="h-4 w-4 mr-1.5" /> Refresh
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                      {[
+                        {
+                          label: "Monthly Recurring Revenue",
+                          value: `$${(stats?.subscriptions.mrr ?? 0).toLocaleString()}`,
+                          hint: "Recurring revenue per month",
+                          Icon: CreditCard,
+                          tone: "#6D3FE8",
+                        },
+                        {
+                          label: "Active Subscribers",
+                          value: fmtNum(stats?.premiumSubscribers ?? 0),
+                          hint: "Premium members",
+                          Icon: Crown,
+                          tone: "#D9B86C",
+                        },
+                        {
+                          label: "Monthly Plans",
+                          value: fmtNum(subMonthly),
+                          hint: "Billed monthly",
+                          Icon: Calendar,
+                          tone: "#3B82F6",
+                        },
+                        {
+                          label: "Yearly Plans",
+                          value: fmtNum(subYearly),
+                          hint: "Billed annually",
+                          Icon: CheckCircle2,
+                          tone: "#10B981",
+                        },
+                      ].map((m) => (
+                        <div key={m.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0"
+                              style={{ background: m.tone + "22", color: m.tone }}
+                            >
+                              <m.Icon className="h-4 w-4" />
+                            </div>
+                            <div className="text-xs font-semibold text-brandText/60">{m.label}</div>
+                          </div>
+                          <div className="mt-3 text-2xl font-bold text-brandText">{m.value}</div>
+                          <div className="mt-1 text-xs text-brandText/50">{m.hint}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div className="lg:col-span-2 rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                      <div className="text-base font-bold text-brandText mb-4">Plan Breakdown</div>
+                      {subTotal === 0 ? (
+                        <p className="text-sm text-brandText/50">No active subscriptions yet.</p>
+                      ) : (
+                        <div className="space-y-4">
+                          {[
+                            { label: "Monthly", value: subMonthly, color: "#6D3FE8" },
+                            { label: "Yearly", value: subYearly, color: "#D9B86C" },
+                          ].map((r) => {
+                            const pct = Math.round((r.value / subTotal) * 100);
+                            return (
+                              <div key={r.label}>
+                                <div className="flex items-center justify-between text-sm mb-1.5">
+                                  <span className="font-semibold text-brandText">{r.label}</span>
+                                  <span className="text-brandText/60">
+                                    {fmtNum(r.value)} · {pct}%
+                                  </span>
+                                </div>
+                                <div className="h-2.5 rounded-full bg-softLavender/60 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full"
+                                    style={{ width: `${pct}%`, background: r.color }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                      <div className="text-base font-bold text-brandText mb-4">At a glance</div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="rounded-2xl bg-softLavender/40 p-4">
+                          <div className="text-xs font-semibold text-brandText/60">Free Trials</div>
+                          <div className="mt-1 text-2xl font-bold text-brandText">
+                            {fmtNum(stats?.subscriptions.trials ?? 0)}
+                          </div>
+                        </div>
+                        <div className="rounded-2xl bg-softLavender/40 p-4">
+                          <div className="text-xs font-semibold text-brandText/60">Churn Rate</div>
+                          <div className="mt-1 text-2xl font-bold text-brandText">
+                            {stats?.subscriptions.churn ?? 0}%
+                          </div>
+                        </div>
+                        <div className="rounded-2xl bg-softLavender/40 p-4 col-span-2">
+                          <div className="text-xs font-semibold text-brandText/60">Total Subscriptions</div>
+                          <div className="mt-1 text-2xl font-bold text-brandText">
+                            {fmtNum(stats?.subscriptions.total ?? 0)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="mb-4">
+                      <div className="text-base font-bold text-brandText">Premium Subscribers</div>
+                      <div className="text-xs text-brandText/60">Members currently on a paid plan</div>
+                    </div>
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[720px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">User</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Email</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Country</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">State</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {premiumUsers.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                No premium subscribers yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            premiumUsers.map((u, i) => (
+                              <tr key={u.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3">
+                                  <div className="flex items-center gap-3">
+                                    {u.avatar ? (
+                                      <img src={u.avatar} alt={u.fullName} loading="lazy" decoding="async" className="h-9 w-9 rounded-full object-cover ring-2 ring-softLavender" />
+                                    ) : (
+                                      <div className="h-9 w-9 rounded-full bg-softLavender text-primaryPurple flex items-center justify-center text-xs font-bold ring-2 ring-softLavender">
+                                        {u.fullName.slice(0, 1).toUpperCase()}
+                                      </div>
+                                    )}
+                                    <span className="text-sm font-semibold text-brandText">{u.fullName}</span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{u.email}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{u.country ?? "—"}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{u.state ?? "—"}</td>
+                                <td className="px-4 py-3">
+                                  <span className="inline-flex items-center rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold px-2.5 py-1">
+                                    Active
+                                  </span>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {active === "Content" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Website Content</div>
+                        <div className="text-xs text-brandText/60">
+                          Create and manage the articles shown on your public blog
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          className="rounded-xl h-9"
+                          onClick={() => void loadPosts()}
+                          disabled={postsLoading}
+                        >
+                          <RefreshCw className={`h-4 w-4 mr-1.5 ${postsLoading ? "animate-spin" : ""}`} />
+                          Refresh
+                        </Button>
+                        <Button className="rounded-xl h-9" onClick={openNewPost}>
+                          <Plus className="h-4 w-4 mr-1.5" /> New Post
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-4">
+                      {[
+                        { label: "Published", value: posts.filter((p) => p.published).length, tone: "#10B981", Icon: CheckCircle2 },
+                        { label: "Drafts", value: posts.filter((p) => !p.published).length, tone: "#D9B86C", Icon: FileText },
+                        { label: "Total Articles", value: posts.length, tone: "#6D3FE8", Icon: Newspaper },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div
+                            className="h-9 w-9 rounded-xl flex items-center justify-center mb-2"
+                            style={{ background: s.tone + "22", color: s.tone }}
+                          >
+                            <s.Icon className="h-4 w-4" />
+                          </div>
+                          <div className="text-2xl font-bold text-brandText">{fmtNum(s.value)}</div>
+                          <div className="text-xs font-semibold text-brandText/60">{s.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {postsError && (
+                    <div role="alert" className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
+                      <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden />
+                      <span>{postsError}</span>
+                    </div>
+                  )}
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-base font-bold text-brandText mb-4">Blog Articles</div>
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[860px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">Article</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Category</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Author</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Read</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Date</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Status</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {postsLoading ? (
+                            <tr>
+                              <td colSpan={7} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                Loading content…
+                              </td>
+                            </tr>
+                          ) : filteredPosts.length === 0 ? (
+                            <tr>
+                              <td colSpan={7} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                No articles yet. Click “New Post” to publish your first one.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredPosts.map((p, i) => (
+                              <tr key={p.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3">
+                                  <div className="text-sm font-semibold text-brandText line-clamp-1">{p.title || "Untitled"}</div>
+                                  <div className="text-xs text-brandText/50 line-clamp-1 max-w-[320px]">{p.excerpt}</div>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span className="inline-flex items-center rounded-full bg-softLavender text-primaryPurple text-xs font-semibold px-2.5 py-1">
+                                    {p.category}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{p.author}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{p.readMinutes} min</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">
+                                  {p.createdAt ? new Date(p.createdAt).toLocaleDateString() : "—"}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 ${
+                                      p.published
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-amber-50 text-amber-700"
+                                    }`}
+                                  >
+                                    {p.published ? "Published" : "Draft"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="inline-flex gap-1.5">
+                                    {p.published && (
+                                      <Link
+                                        href="/blog"
+                                        target="_blank"
+                                        aria-label={`View ${p.title}`}
+                                        className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60"
+                                      >
+                                        <Eye className="h-4 w-4" aria-hidden />
+                                      </Link>
+                                    )}
+                                    <button
+                                      type="button"
+                                      aria-label={`Edit ${p.title}`}
+                                      onClick={() => openEditPost(p)}
+                                      className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60"
+                                    >
+                                      <Pencil className="h-4 w-4" aria-hidden />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete ${p.title}`}
+                                      onClick={() => void onDeletePost(p)}
+                                      className="h-8 w-8 rounded-xl hover:bg-red-50 flex items-center justify-center text-red-500"
+                                    >
+                                      <Trash2 className="h-4 w-4" aria-hidden />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-base font-bold text-brandText">Public Pages</div>
+                    <div className="text-xs text-brandText/60 mb-4">Jump to any page visitors can see</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {resolvedSitePages.map((pg, idx) => (
+                        <Link
+                          key={`${pg.href}-${idx}`}
+                          href={pg.href}
+                          target="_blank"
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-softLavender px-3 py-2.5 text-sm font-semibold text-brandText/80 hover:bg-softLavender/50 transition-colors"
+                        >
+                          <span className="truncate">{pg.label}</span>
+                          <ArrowRight className="h-4 w-4 text-brandText/40 shrink-0" aria-hidden />
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {active === "Reports" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Reports</div>
+                        <div className="text-xs text-brandText/60">
+                          Review reported posts and comments from the community
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        className="rounded-xl h-9"
+                        onClick={() => void fetchStats()}
+                        disabled={loading}
+                      >
+                        <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                      {[
+                        { label: "Pending", value: reportCounts.Pending, tone: "#D9B86C", Icon: AlertTriangle },
+                        { label: "Reviewed", value: reportCounts.Reviewed, tone: "#3B82F6", Icon: MessageSquare },
+                        { label: "Resolved", value: reportCounts.Resolved, tone: "#10B981", Icon: CheckCircle2 },
+                        { label: "Total Reports", value: reportsWithStatus.length, tone: "#6D3FE8", Icon: FileBarChart },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div
+                            className="h-9 w-9 rounded-xl flex items-center justify-center mb-2"
+                            style={{ background: s.tone + "22", color: s.tone }}
+                          >
+                            <s.Icon className="h-4 w-4" />
+                          </div>
+                          <div className="text-2xl font-bold text-brandText">{fmtNum(s.value)}</div>
+                          <div className="text-xs font-semibold text-brandText/60">{s.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div className="text-base font-bold text-brandText">All Reports</div>
+                      <div className="flex items-center bg-softLavender/60 rounded-xl p-1 gap-1" role="tablist" aria-label="Filter reports">
+                        {(["All", "Pending", "Reviewed", "Resolved"] as const).map((f) => (
+                          <button
+                            key={f}
+                            role="tab"
+                            aria-selected={reportFilter === f}
+                            onClick={() => setReportFilter(f)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                              reportFilter === f
+                                ? "bg-offWhite text-brandText shadow-sm"
+                                : "text-brandText/60 hover:text-brandText hover:bg-offWhite/50"
+                            }`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[880px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">Type</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Content</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Reported By</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Date</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Status</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredReports.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                No reports in this view.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredReports.map((r, i) => (
+                              <tr key={r.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full text-xs font-semibold px-2.5 py-1 ${
+                                      r.type === "Post" ? "bg-lavender/30 text-primaryPurple" : "bg-orange-50 text-orange-600"
+                                    }`}
+                                  >
+                                    {r.type === "Post" ? <MessageSquare className="h-3.5 w-3.5" /> : <MessageCircle className="h-3.5 w-3.5" />}
+                                    {r.type}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/80 max-w-[260px] truncate">{r.content}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70">{r.reportedBy}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">{r.date}</td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 ${
+                                      r.currentStatus === "Pending"
+                                        ? "bg-amber-50 text-amber-700"
+                                        : r.currentStatus === "Reviewed"
+                                        ? "bg-sky-50 text-sky-700"
+                                        : "bg-emerald-50 text-emerald-700"
+                                    }`}
+                                  >
+                                    {r.currentStatus}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="inline-flex gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 px-3 text-xs rounded-xl"
+                                      disabled={r.currentStatus !== "Pending"}
+                                      onClick={() => void setReportStatus(r.id, "Reviewed")}
+                                    >
+                                      Review
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      className="h-8 px-3 text-xs rounded-xl"
+                                      disabled={r.currentStatus === "Resolved"}
+                                      onClick={() => void setReportStatus(r.id, "Resolved")}
+                                    >
+                                      Resolve
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {active !== "Dashboard" &&
                 active !== "Users" &&
+                active !== "Reports" &&
                 active !== "Affirmations" &&
                 active !== "Audio" &&
-                active !== "Challenges" && (
+                active !== "Challenges" &&
+                active !== "Subscriptions" &&
+                active !== "Content" && (
                   <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-10 text-center">
                     <div className="mx-auto h-14 w-14 rounded-2xl bg-softLavender flex items-center justify-center mb-4">
                       <Sparkles className="h-6 w-6 text-primaryPurple" />
@@ -1436,6 +2112,91 @@ export function AdminClient() {
             </Button>
             <Button type="submit" className="rounded-xl h-9">
               <Trophy className="h-4 w-4 mr-1.5" /> Launch
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={postModal}
+        onClose={() => setPostModal(false)}
+        title={editingPostId ? "Edit Article" : "New Article"}
+      >
+        <form onSubmit={submitPost} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Title</label>
+            <input
+              value={postTitle}
+              onChange={(e) => setPostTitle(e.target.value)}
+              placeholder="5 Ways to Calm an Anxious Mind"
+              className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Category</label>
+              <select
+                value={postCategory}
+                onChange={(e) => setPostCategory(e.target.value)}
+                className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+              >
+                {["Wellness", "Mindfulness", "Anxiety", "Sleep", "Self Love", "Productivity", "Community"].map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Author</label>
+              <input
+                value={postAuthor}
+                onChange={(e) => setPostAuthor(e.target.value)}
+                className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3 items-end">
+            <div>
+              <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Read time (minutes)</label>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                value={postReadMinutes}
+                onChange={(e) => setPostReadMinutes(parseInt(e.target.value || "1", 10))}
+                className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 pb-2.5 text-sm font-semibold text-brandText/70">
+              <input
+                type="checkbox"
+                checked={postPublished}
+                onChange={(e) => setPostPublished(e.target.checked)}
+                className="h-4 w-4 rounded border-softLavender text-primaryPurple focus:ring-primaryPurple/30"
+              />
+              Publish immediately
+            </label>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Excerpt</label>
+            <textarea
+              rows={4}
+              value={postExcerpt}
+              onChange={(e) => setPostExcerpt(e.target.value)}
+              placeholder="A short summary shown on the blog card."
+              className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+            />
+          </div>
+          {postsError && (
+            <p role="alert" className="text-xs text-red-600">
+              {postsError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="outline" className="rounded-xl h-9" onClick={() => setPostModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" className="rounded-xl h-9" loading={postSaving}>
+              {editingPostId ? "Save changes" : "Create post"}
             </Button>
           </div>
         </form>
