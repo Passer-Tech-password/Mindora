@@ -10,13 +10,23 @@ service cloud.firestore {
       return request.auth.uid == uid;
     }
 
+    // Admin whitelist — mirrors the client/Cloud Functions admin emails so the
+    // admin dashboard can read every user's profile (photo, country, state).
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.email in [
+        'admin@mindora.app',
+        'super@mindora.app',
+        'mindoraapp698@gmail.com'
+      ];
+    }
+
     function docExists(path) {
       return exists(/databases/$(database)/documents/$(path));
     }
 
     // -------------------- Users --------------------
     match /users/{uid} {
-      allow read: if isSignedIn() && isOwnUser(uid);
+      allow read: if isSignedIn() && (isOwnUser(uid) || isAdmin());
       allow create: if isSignedIn() && isOwnUser(uid)
         && !(request.resource.data.keys().hasAny(['subscriptionStatus', 'role', 'admin', 'uid']));
       allow update: if isSignedIn() && isOwnUser(uid)

@@ -19,6 +19,7 @@ import {
   Bell,
   ChevronDown,
   Calendar,
+  MapPin,
   ArrowRight,
   TrendingUp,
   Plus,
@@ -294,8 +295,22 @@ function Modal({ open, onClose, title, children }: { open: boolean; onClose: () 
  *                        AdminClient
  * ============================================================== */
 
+/** A user row merged from the admin Cloud Function and the Firestore profile doc. */
+interface AdminUserRow {
+  id: string;
+  fullName: string;
+  email: string;
+  avatar?: string;
+  role: string;
+  plan: "free" | "premium";
+  createdAt: string;
+  country?: string;
+  state?: string;
+  profileCompleted?: boolean;
+}
+
 export function AdminClient() {
-  const { user, logout, getAdminStats, addAffirmation, uploadAudio, createChallenge, reviewReport, deleteAffirmation } = useAuth();
+  const { user, logout, getAdminStats, listUserProfiles, addAffirmation, uploadAudio, createChallenge, reviewReport, deleteAffirmation } = useAuth();
   const router = useRouter();
   const [active, setActive] = React.useState<ActiveSection>("Dashboard");
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -303,6 +318,7 @@ export function AdminClient() {
   const [searchQuery, setSearchQuery] = React.useState("");
 
   const [stats, setStats] = React.useState<AdminStats | null>(null);
+  const [profiles, setProfiles] = React.useState<UserProfileRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -329,6 +345,22 @@ export function AdminClient() {
     fetchStats();
   }, [fetchStats]);
 
+  /* Load the Firestore profile docs (photo / country / state) independently of
+   * the admin Cloud Function so the data still renders without functions. */
+  React.useEffect(() => {
+    let alive = true;
+    listUserProfiles()
+      .then((list) => {
+        if (alive) setProfiles(list);
+      })
+      .catch(() => {
+        if (alive) setProfiles([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [listUserProfiles]);
+
   React.useEffect(() => {
     if (!mobileOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -344,15 +376,50 @@ export function AdminClient() {
     return () => clearTimeout(t);
   }, [confirmToast]);
 
+  /* ---- merge admin stats users with Firestore profiles (photo/location) ---- */
+  const mergedUsers = React.useMemo<AdminUserRow[]>(() => {
+    const rows = new Map<string, AdminUserRow>();
+    for (const u of stats?.recentUsers ?? []) {
+      rows.set(u.id, {
+        id: u.id,
+        fullName: u.fullName,
+        email: u.email,
+        avatar: u.avatar,
+        role: u.role,
+        plan: u.plan,
+        createdAt: u.createdAt,
+      });
+    }
+    for (const p of profiles) {
+      const existing = rows.get(p.id);
+      rows.set(p.id, {
+        id: p.id,
+        fullName: existing?.fullName || p.displayName || p.email || "Mindora user",
+        email: existing?.email || p.email,
+        avatar: p.photoURL || existing?.avatar,
+        role: existing?.role ?? "user",
+        plan: existing?.plan ?? "free",
+        createdAt: existing?.createdAt || p.createdAt || p.updatedAt || "",
+        country: p.country,
+        state: p.state,
+        profileCompleted: p.profileCompleted,
+      });
+    }
+    return Array.from(rows.values());
+  }, [stats?.recentUsers, profiles]);
+
   /* ---- filter tables/search ---- */
   const filteredRecentUsers = React.useMemo(() => {
-    if (!stats) return [];
-    if (!searchQuery.trim()) return stats.recentUsers;
     const q = searchQuery.toLowerCase().trim();
-    return stats.recentUsers.filter(
-      (u) => u.fullName.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
+    if (!q) return mergedUsers;
+    return mergedUsers.filter(
+      (u) =>
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.country ?? "").toLowerCase().includes(q) ||
+        (u.state ?? "").toLowerCase().includes(q)
     );
-  }, [stats, searchQuery]);
+  }, [mergedUsers, searchQuery]);
 
   /* ---- actions ---- */
   const onLogout = async () => {
@@ -449,21 +516,28 @@ export function AdminClient() {
               </button>
             </div>
             <div className="overflow-x-auto -mx-2">
-              <table className="w-full min-w-[520px] text-left border-separate border-spacing-0">
+              <table className="w-full min-w-[640px] text-left border-separate border-spacing-0">
                 <thead>
                   <tr className="text-xs text-brandText/60">
                     <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">User</th>
                     <th className="bg-softLavender/40 px-4 py-2 font-medium">Email</th>
+                    <th className="bg-softLavender/40 px-4 py-2 font-medium">Location</th>
                     <th className="bg-softLavender/40 px-4 py-2 font-medium">Joined</th>
-                    <th className="bg-softLavender/40 px-4 py-2 font-medium">Status</th>
+                    <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(filteredRecentUsers.length ? filteredRecentUsers : stats.recentUsers).map((u, i) => (
+                  {filteredRecentUsers.map((u, i) => (
                     <tr key={u.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
-                          <img src={u.avatar} alt={u.fullName} loading="lazy" decoding="async" className="h-9 w-9 rounded-full object-cover ring-2 ring-softLavender" />
+                          {u.avatar ? (
+                            <img src={u.avatar} alt={u.fullName} loading="lazy" decoding="async" className="h-9 w-9 rounded-full object-cover ring-2 ring-softLavender" />
+                          ) : (
+                            <div className="h-9 w-9 rounded-full bg-softLavender text-primaryPurple flex items-center justify-center text-xs font-bold ring-2 ring-softLavender">
+                              {u.fullName.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
                           <div>
                             <div className="text-sm font-semibold text-brandText">{u.fullName}</div>
                             <div className="text-xs text-brandText/50">{u.plan === "premium" ? "Premium" : "Free"} plan</div>
@@ -471,6 +545,16 @@ export function AdminClient() {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-sm text-brandText/70">{u.email}</td>
+                      <td className="px-4 py-3 text-sm text-brandText/70">
+                        {u.country || u.state ? (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="h-3.5 w-3.5 text-brandText/40" />
+                            {[u.state, u.country].filter(Boolean).join(", ")}
+                          </span>
+                        ) : (
+                          <span className="text-brandText/40">—</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-sm text-brandText/70">
                         {i === 0 ? "2 hours ago" : i === 1 ? "4 hours ago" : i === 2 ? "6 hours ago" : i === 3 ? "8 hours ago" : "10 hours ago"}
                       </td>
@@ -867,7 +951,7 @@ export function AdminClient() {
 
               {active === "Dashboard" && renderDashboard()}
 
-              {active === "Users" && stats && (
+              {active === "Users" && (
                 <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
                   <div className="flex items-center justify-between mb-4">
                     <div>
@@ -884,58 +968,76 @@ export function AdminClient() {
                     </div>
                   </div>
                   <div className="overflow-x-auto -mx-2">
-                    <table className="w-full min-w-[680px] text-left border-separate border-spacing-0">
+                    <table className="w-full min-w-[860px] text-left border-separate border-spacing-0">
                       <thead>
                         <tr className="text-xs text-brandText/60">
                           <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">User</th>
                           <th className="bg-softLavender/40 px-4 py-2 font-medium">Email</th>
                           <th className="bg-softLavender/40 px-4 py-2 font-medium">Plan</th>
+                          <th className="bg-softLavender/40 px-4 py-2 font-medium">Country</th>
+                          <th className="bg-softLavender/40 px-4 py-2 font-medium">State</th>
                           <th className="bg-softLavender/40 px-4 py-2 font-medium">Joined</th>
                           <th className="bg-softLavender/40 px-4 py-2 font-medium">Status</th>
                           <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {(filteredRecentUsers.length ? filteredRecentUsers : stats.recentUsers).map((u, i) => (
-                          <tr key={u.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
-                            <td className="px-4 py-3">
-                              <div className="flex items-center gap-3">
-                                <img src={u.avatar} loading="lazy" decoding="async" className="h-9 w-9 rounded-full object-cover ring-2 ring-softLavender" alt={u.fullName} />
-                                <div>
-                                  <div className="text-sm font-semibold text-brandText">{u.fullName}</div>
-                                  <div className="text-xs text-brandText/50">Role: {u.role}</div>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-sm text-brandText/70">{u.email}</td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 ${
-                                  u.plan === "premium"
-                                    ? "bg-amber-50 text-amber-700"
-                                    : "bg-softLavender text-primaryPurple"
-                                }`}
-                              >
-                                {u.plan === "premium" ? <CrownIcon className="h-3 w-3 mr-1" /> : null}
-                                {u.plan}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-sm text-brandText/70">{new Date(u.createdAt).toLocaleDateString()}</td>
-                            <td className="px-4 py-3">
-                              <span className="inline-flex items-center rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold px-2.5 py-1">
-                                Active
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex gap-1.5">
-                                <Button size="sm" variant="outline" className="h-8 rounded-xl">Edit</Button>
-                                <button type="button" aria-label="User actions" className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60">
-                                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                                </button>
-                              </div>
+                        {filteredRecentUsers.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="px-4 py-8 text-center text-sm text-brandText/50">
+                              No users to display yet.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          filteredRecentUsers.map((u, i) => (
+                            <tr key={u.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-3">
+                                  {u.avatar ? (
+                                    <img src={u.avatar} loading="lazy" decoding="async" className="h-9 w-9 rounded-full object-cover ring-2 ring-softLavender" alt={u.fullName} />
+                                  ) : (
+                                    <div className="h-9 w-9 rounded-full bg-softLavender text-primaryPurple flex items-center justify-center text-xs font-bold ring-2 ring-softLavender">
+                                      {u.fullName.slice(0, 1).toUpperCase()}
+                                    </div>
+                                  )}
+                                  <div>
+                                    <div className="text-sm font-semibold text-brandText">{u.fullName}</div>
+                                    <div className="text-xs text-brandText/50">Role: {u.role}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-sm text-brandText/70">{u.email}</td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 ${
+                                    u.plan === "premium"
+                                      ? "bg-amber-50 text-amber-700"
+                                      : "bg-softLavender text-primaryPurple"
+                                  }`}
+                                >
+                                  {u.plan === "premium" ? <CrownIcon className="h-3 w-3 mr-1" /> : null}
+                                  {u.plan}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-sm text-brandText/70">{u.country ?? "—"}</td>
+                              <td className="px-4 py-3 text-sm text-brandText/70">{u.state ?? "—"}</td>
+                              <td className="px-4 py-3 text-sm text-brandText/70">{u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "—"}</td>
+                              <td className="px-4 py-3">
+                                <span className="inline-flex items-center rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold px-2.5 py-1">
+                                  Active
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex gap-1.5">
+                                  <Button size="sm" variant="outline" className="h-8 rounded-xl">Edit</Button>
+                                  <button type="button" aria-label="User actions" className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60">
+                                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
