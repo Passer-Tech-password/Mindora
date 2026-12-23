@@ -40,9 +40,16 @@ import {
   Trash2,
   Eye,
   RefreshCw,
+  Copy,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { useAuth, AdminStats, type UserProfileRecord, type CommunityReport } from "@/components/auth/AuthContext";
+import {
+  useAuth,
+  AdminStats,
+  type UserProfileRecord,
+  type CommunityReport,
+  type CommunityPostRecord,
+} from "@/components/auth/AuthContext";
 import {
   createBlogPost,
   deleteBlogPost,
@@ -50,6 +57,8 @@ import {
   updateBlogPost,
   type BlogPostAdminRecord,
 } from "@/lib/firebase/content";
+import { getFirebaseFirestore } from "@/lib/firebase/config";
+import { collection, getDocs, limit as fsLimit, query } from "firebase/firestore";
 import { footerLinks } from "@/constants";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -322,8 +331,33 @@ interface AdminUserRow {
   profileCompleted?: boolean;
 }
 
+/** A community comment read directly from Firestore for the Comments admin view. */
+interface AdminCommentRow {
+  id: string;
+  postId: string;
+  authorId: string;
+  isAnonymous: boolean;
+  content: string;
+  createdAt?: string;
+  likesCount: number;
+}
+
 export function AdminClient() {
-  const { user, logout, getAdminStats, listUserProfiles, addAffirmation, uploadAudio, createChallenge, reviewReport, deleteAffirmation } = useAuth();
+  const {
+    user,
+    logout,
+    getAdminStats,
+    listUserProfiles,
+    addAffirmation,
+    uploadAudio,
+    createChallenge,
+    reviewReport,
+    deleteAffirmation,
+    deleteAudio,
+    updateUserRole,
+    deleteUser,
+    listCommunityPosts,
+  } = useAuth();
   const router = useRouter();
   const [active, setActive] = React.useState<ActiveSection>("Dashboard");
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -339,8 +373,39 @@ export function AdminClient() {
   const [audioModal, setAudioModal] = React.useState(false);
   const [challengeModal, setChallengeModal] = React.useState(false);
   const [confirmToast, setConfirmToast] = React.useState<string | null>(null);
+  const [audioBusyId, setAudioBusyId] = React.useState<string | null>(null);
   const [reviewedReports, setReviewedReports] = React.useState<Record<string, "Reviewed" | "Resolved">>({});
   const [reportFilter, setReportFilter] = React.useState<"All" | CommunityReport["status"]>("All");
+
+  /* ---- users / moderation / settings UI state ---- */
+  const [planFilter, setPlanFilter] = React.useState<"all" | "free" | "premium">("all");
+  const [roleModal, setRoleModal] = React.useState<{ userId: string; name: string; role: string } | null>(null);
+  const [roleSaving, setRoleSaving] = React.useState(false);
+  const [inviteModal, setInviteModal] = React.useState(false);
+  const [linkCopied, setLinkCopied] = React.useState(false);
+  const [notifOpen, setNotifOpen] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [healthOpen, setHealthOpen] = React.useState(false);
+  const [activityOpen, setActivityOpen] = React.useState(false);
+
+  /* ---- community posts (Posts section) ---- */
+  const [communityPosts, setCommunityPosts] = React.useState<CommunityPostRecord[]>([]);
+  const [communityLoading, setCommunityLoading] = React.useState(false);
+  const [communityError, setCommunityError] = React.useState<string | null>(null);
+  const [postQuery, setPostQuery] = React.useState("");
+  const [postCategoryFilter, setPostCategoryFilter] = React.useState("all");
+
+  /* ---- comments (Comments section) ---- */
+  const [comments, setComments] = React.useState<AdminCommentRow[]>([]);
+  const [commentsLoading, setCommentsLoading] = React.useState(false);
+  const [commentsError, setCommentsError] = React.useState<string | null>(null);
+  const [commentQuery, setCommentQuery] = React.useState("");
+
+  /* ---- user role modal draft ---- */
+  const [roleDraft, setRoleDraft] = React.useState<"user" | "admin">("user");
+
+  /* ---- admin preferences (Settings section, stored locally) ---- */
+  const [adminPrefs, setAdminPrefs] = React.useState({ newReports: true, weeklyDigest: false });
 
   /* ---- website content (blog posts) ---- */
   const [posts, setPosts] = React.useState<BlogPostAdminRecord[]>([]);
@@ -593,15 +658,17 @@ export function AdminClient() {
   /* ---- filter tables/search ---- */
   const filteredRecentUsers = React.useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    if (!q) return mergedUsers;
-    return mergedUsers.filter(
-      (u) =>
+    return mergedUsers.filter((u) => {
+      if (planFilter !== "all" && u.plan !== planFilter) return false;
+      if (!q) return true;
+      return (
         u.fullName.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         (u.country ?? "").toLowerCase().includes(q) ||
         (u.state ?? "").toLowerCase().includes(q)
-    );
-  }, [mergedUsers, searchQuery]);
+      );
+    });
+  }, [mergedUsers, searchQuery, planFilter]);
 
   /* ---- subscription metrics ---- */
   const premiumUsers = React.useMemo(
@@ -618,6 +685,195 @@ export function AdminClient() {
       await logout();
     } finally {
       router.replace("/login");
+    }
+  };
+
+  /* ---- community posts (Posts section) ---- */
+  const loadCommunityPosts = React.useCallback(async () => {
+    setCommunityLoading(true);
+    setCommunityError(null);
+    try {
+      const list = await listCommunityPosts({ limit: 50 });
+      setCommunityPosts(list);
+    } catch (e) {
+      setCommunityError(
+        e instanceof Error ? e.message : "We couldn't load community posts right now."
+      );
+    } finally {
+      setCommunityLoading(false);
+    }
+  }, [listCommunityPosts]);
+
+  React.useEffect(() => {
+    if (active === "Posts") void loadCommunityPosts();
+  }, [active, loadCommunityPosts]);
+
+  /* ---- comments (Comments section) ---- */
+  const loadComments = React.useCallback(async () => {
+    setCommentsLoading(true);
+    setCommentsError(null);
+    try {
+      const db = getFirebaseFirestore();
+      if (!db) throw new Error("Comments can't be reached right now.");
+      const snap = await getDocs(query(collection(db, "comments"), fsLimit(100)));
+      const rows: AdminCommentRow[] = snap.docs.map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        let createdAt: string | undefined;
+        const ts = raw.createdAt as { toDate?: () => Date } | string | undefined;
+        if (typeof ts === "string") createdAt = ts;
+        else if (ts && typeof ts.toDate === "function") {
+          try {
+            createdAt = ts.toDate().toISOString();
+          } catch {
+            createdAt = undefined;
+          }
+        }
+        return {
+          id: d.id,
+          postId: typeof raw.postId === "string" ? raw.postId : "",
+          authorId: typeof raw.authorId === "string" ? raw.authorId : "",
+          isAnonymous: raw.isAnonymous === true,
+          content: typeof raw.content === "string" ? raw.content : "",
+          createdAt,
+          likesCount: typeof raw.likesCount === "number" ? raw.likesCount : 0,
+        };
+      });
+      rows.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+      setComments(rows);
+    } catch (e) {
+      setCommentsError(
+        e instanceof Error ? e.message : "We couldn't load comments right now."
+      );
+    } finally {
+      setCommentsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (active === "Comments") void loadComments();
+  }, [active, loadComments]);
+
+  const filteredCommunityPosts = React.useMemo(() => {
+    const q = postQuery.trim().toLowerCase();
+    return communityPosts.filter((p) => {
+      if (postCategoryFilter !== "all" && p.category !== postCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        p.content.toLowerCase().includes(q) ||
+        p.authorName.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [communityPosts, postQuery, postCategoryFilter]);
+
+  const postCategories = React.useMemo(
+    () => Array.from(new Set(communityPosts.map((p) => p.category).filter(Boolean))).sort(),
+    [communityPosts]
+  );
+
+  const userNameById = React.useMemo(
+    () => new Map(mergedUsers.map((u) => [u.id, u.fullName] as const)),
+    [mergedUsers]
+  );
+
+  const filteredComments = React.useMemo(() => {
+    const q = commentQuery.trim().toLowerCase();
+    if (!q) return comments;
+    return comments.filter(
+      (c) =>
+        c.content.toLowerCase().includes(q) ||
+        (userNameById.get(c.authorId) ?? "").toLowerCase().includes(q) ||
+        c.postId.toLowerCase().includes(q)
+    );
+  }, [comments, commentQuery, userNameById]);
+
+  const commentAuthorName = (c: AdminCommentRow) =>
+    c.isAnonymous ? "Anonymous" : userNameById.get(c.authorId) ?? "Mindora user";
+
+  /* ---- user moderation actions ---- */
+  const changeUserRole = async (userId: string, role: "user" | "admin") => {
+    setRoleSaving(true);
+    try {
+      await updateUserRole(userId, role);
+      await fetchStats();
+      setRoleModal(null);
+      setConfirmToast(`Role updated to ${role}.`);
+    } catch (e) {
+      setConfirmToast(
+        e instanceof Error ? e.message : "We couldn't update this user's role right now."
+      );
+    } finally {
+      setRoleSaving(false);
+    }
+  };
+
+  const removeUser = async (userId: string, name: string) => {
+    if (typeof window !== "undefined" && !window.confirm(`Remove ${name}? This can’t be undone.`)) {
+      return;
+    }
+    try {
+      await deleteUser(userId);
+      await fetchStats();
+      setConfirmToast("User removed.");
+    } catch (e) {
+      setConfirmToast(
+        e instanceof Error ? e.message : "We couldn't remove this user right now."
+      );
+    }
+  };
+
+  const copyInviteLink = async () => {
+    const link =
+      typeof window !== "undefined" ? `${window.location.origin}/signup` : "/signup";
+    try {
+      await navigator.clipboard.writeText(link);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      setLinkCopied(false);
+      setConfirmToast("Copy failed — please copy the link manually.");
+    }
+  };
+
+  /* ---- admin preferences persistence (local) ---- */
+  React.useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("mindora:adminPrefs");
+      if (raw) setAdminPrefs(JSON.parse(raw));
+    } catch {
+      /* ignore storage failures */
+    }
+  }, []);
+
+  const togglePref = (key: "newReports" | "weeklyDigest") => {
+    setAdminPrefs((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem("mindora:adminPrefs", JSON.stringify(next));
+      } catch {
+        /* ignore storage failures */
+      }
+      return next;
+    });
+  };
+
+  /* ---- pending reports shown in the Dashboard widget ---- */
+  const pendingReports = React.useMemo(
+    () => reportsWithStatus.filter((r) => r.currentStatus === "Pending"),
+    [reportsWithStatus]
+  );
+
+  const notifItems = React.useMemo(() => stats?.recentActivity ?? [], [stats?.recentActivity]);
+
+  const resolveReport = async (reportId: string) => {
+    try {
+      await reviewReport(reportId, "Resolved");
+      setReviewedReports((p) => ({ ...p, [reportId]: "Resolved" }));
+      setConfirmToast("Report resolved.");
+    } catch (e) {
+      setConfirmToast(
+        e instanceof Error ? e.message : "We couldn't resolve this report right now."
+      );
     }
   };
 
@@ -830,7 +1086,14 @@ export function AdminClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {stats.reports.map((r, i) => {
+                  {pendingReports.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-sm text-brandText/50">
+                        No pending reports — you&apos;re all caught up.
+                      </td>
+                    </tr>
+                  ) : (
+                  pendingReports.map((r, i) => {
                     const currentStatus = (reviewedReports[r.id] ??
                       r.status) as "Pending" | "Reviewed" | "Resolved";
                     return (
@@ -875,14 +1138,20 @@ export function AdminClient() {
                             >
                               Review
                             </Button>
-                            <button type="button" aria-label="Report actions" className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60">
-                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            <button
+                              type="button"
+                              disabled={currentStatus === "Resolved"}
+                              onClick={() => void resolveReport(r.id)}
+                              className="h-8 px-3 text-xs font-semibold rounded-xl border border-softLavender text-brandText/70 hover:bg-softLavender/60 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              Resolve
                             </button>
                           </div>
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -894,8 +1163,13 @@ export function AdminClient() {
                 <div className="text-base font-bold text-brandText">System Health</div>
                 <div className="text-xs text-brandText/60">Operational status of core services</div>
               </div>
-              <button className="text-xs font-semibold text-brightPurple hover:text-primaryPurple inline-flex items-center gap-1">
-                View Details <ArrowRight className="h-3.5 w-3.5" />
+              <button
+                onClick={() => setHealthOpen((v) => !v)}
+                aria-expanded={healthOpen}
+                className="text-xs font-semibold text-brightPurple hover:text-primaryPurple inline-flex items-center gap-1"
+              >
+                {healthOpen ? "Hide Details" : "View Details"}
+                <ChevronDown className={`h-3.5 w-3.5 transition-transform ${healthOpen ? "rotate-180" : ""}`} />
               </button>
             </div>
             <ul className="space-y-3">
@@ -911,6 +1185,19 @@ export function AdminClient() {
                 </li>
               ))}
             </ul>
+            {healthOpen && (
+              <ul className="mt-3 space-y-2 text-xs">
+                {stats.systemHealth.map((s) => (
+                  <li
+                    key={`detail-${s.name}`}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-softLavender/30 px-3 py-2"
+                  >
+                    <span className="font-semibold text-brandText/70">{s.name}</span>
+                    <span className="text-brandText/50">Last checked just now · {s.status}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="mt-4 rounded-2xl bg-gradient-to-r from-softLavender to-lavender/40 p-3 flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primaryPurple" />
               <span className="text-xs font-semibold text-primaryPurple">All systems operational</span>
@@ -1045,9 +1332,9 @@ export function AdminClient() {
                     placeholder="Search users, posts, or content..."
                     className="flex-1 bg-transparent outline-none text-sm text-brandText placeholder:text-brandText/40 px-3"
                   />
-                  <button className="h-8 w-8 rounded-xl bg-primaryPurple hover:bg-brightPurple text-offWhite flex items-center justify-center">
+                  <span aria-hidden="true" className="h-8 w-8 rounded-xl bg-primaryPurple text-offWhite flex items-center justify-center">
                     <Search className="h-4 w-4" />
-                  </button>
+                  </span>
                 </label>
               </div>
               <div className="md:hidden flex-1">
@@ -1062,44 +1349,132 @@ export function AdminClient() {
                 </label>
               </div>
 
+              {(notifOpen || menuOpen) && (
+                <div
+                  role="presentation"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    setMenuOpen(false);
+                  }}
+                  className="fixed inset-0 z-30"
+                />
+              )}
               <div className="flex items-center gap-2">
-                <button className="relative h-10 w-10 rounded-2xl hover:bg-softLavender flex items-center justify-center text-brandText/80" aria-label="Notifications">
-                  <Bell className="h-5 w-5" />
-                  <span className="absolute top-2 right-2.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-offWhite" />
-                </button>
-                <div className="flex items-center gap-2 rounded-2xl hover:bg-softLavender px-2 py-1">
-                  <div className="relative h-8 w-8 overflow-hidden rounded-full ring-2 ring-softLavender bg-lavender">
-                    {user?.avatar ? (
-                      <img
-                        src={user.avatar}
-                        alt={user?.fullName || "Admin"}
-                        className="h-full w-full object-cover"
-                        onError={(e) => {
-                          const tgt = e.currentTarget;
-                          tgt.style.display = "none";
-                          const parent = tgt.parentElement;
-                          if (parent && !parent.querySelector(".avatar-fallback")) {
-                            const initials = document.createElement("span");
-                            initials.className = "avatar-fallback absolute inset-0 flex items-center justify-center text-xs font-bold text-primaryPurple";
-                            initials.textContent = ((user?.fullName ?? "A").match(/\b\p{L}/gu) ?? ["A"]).slice(0, 2).join("").toUpperCase();
-                            parent.appendChild(initials);
-                          }
-                        }}
-                      />
-                    ) : (
-                      <span className="absolute inset-0 flex items-center justify-center text-xs font-bold text-primaryPurple">
-                        {((user?.fullName ?? "Admin").match(/\b\p{L}/gu) ?? ["A"])
-                          .slice(0, 2)
-                          .join("")
-                          .toUpperCase()}
-                      </span>
+                {/* Notifications */}
+                <div className="relative z-40">
+                  <button
+                    onClick={() => {
+                      setNotifOpen((v) => !v);
+                      setMenuOpen(false);
+                    }}
+                    aria-label="Notifications"
+                    aria-expanded={notifOpen}
+                    className="relative h-10 w-10 rounded-2xl hover:bg-softLavender flex items-center justify-center text-brandText/80"
+                  >
+                    <Bell className="h-5 w-5" />
+                    {notifItems.length > 0 && (
+                      <span className="absolute top-2 right-2.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-offWhite" />
                     )}
-                  </div>
-                  <div className="hidden sm:block text-left">
-                    <div className="text-sm font-bold text-brandText leading-tight">{user?.fullName || "Admin"}</div>
-                    <div className="text-[11px] text-brandText/60 leading-tight">Super Admin</div>
-                  </div>
-                  <ChevronDown className="h-4 w-4 text-brandText/50 hidden sm:block" />
+                  </button>
+                  {notifOpen && (
+                    <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-softLavender bg-offWhite shadow-card p-2">
+                      <div className="px-2 py-1.5 text-xs font-bold uppercase tracking-wide text-brandText/50">
+                        Recent activity
+                      </div>
+                      <ul className="max-h-72 overflow-y-auto">
+                        {notifItems.length === 0 ? (
+                          <li className="px-2 py-3 text-sm text-brandText/50">You&apos;re all caught up.</li>
+                        ) : (
+                          notifItems.map((a) => (
+                            <li key={a.id} className="flex items-start gap-2 rounded-xl px-2 py-2 hover:bg-softLavender/50">
+                              <ActivityIconTone icon={a.icon} tone={a.tone} />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-semibold text-brandText truncate">{a.title}</div>
+                                <div className="text-xs text-brandText/60 truncate">{a.detail}</div>
+                              </div>
+                            </li>
+                          ))
+                        )}
+                      </ul>
+                      <button
+                        onClick={() => {
+                          setNotifOpen(false);
+                          setActive("Reports");
+                        }}
+                        className="mt-1 w-full rounded-xl px-2 py-2 text-xs font-semibold text-brightPurple hover:bg-softLavender/60"
+                      >
+                        Review pending reports
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Admin account menu */}
+                <div className="relative z-40">
+                  <button
+                    onClick={() => {
+                      setMenuOpen((v) => !v);
+                      setNotifOpen(false);
+                    }}
+                    aria-expanded={menuOpen}
+                    className="flex items-center gap-2 rounded-2xl hover:bg-softLavender px-2 py-1"
+                  >
+                    <div className="relative h-8 w-8 overflow-hidden rounded-full ring-2 ring-softLavender bg-lavender">
+                      {user?.avatar ? (
+                        <img
+                          src={user.avatar}
+                          alt={user?.fullName || "Admin"}
+                          className="h-full w-full object-cover"
+                          onError={(e) => {
+                            const tgt = e.currentTarget;
+                            tgt.style.display = "none";
+                            const parent = tgt.parentElement;
+                            if (parent && !parent.querySelector(".avatar-fallback")) {
+                              const initials = document.createElement("span");
+                              initials.className = "avatar-fallback absolute inset-0 flex items-center justify-center text-xs font-bold text-primaryPurple";
+                              initials.textContent = ((user?.fullName ?? "A").match(/\b\p{L}/gu) ?? ["A"]).slice(0, 2).join("").toUpperCase();
+                              parent.appendChild(initials);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span className="absolute inset-0 flex items-center justify-center text-xs font-bold text-primaryPurple">
+                          {((user?.fullName ?? "Admin").match(/\b\p{L}/gu) ?? ["A"])
+                            .slice(0, 2)
+                            .join("")
+                            .toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="hidden sm:block text-left">
+                      <div className="text-sm font-bold text-brandText leading-tight">{user?.fullName || "Admin"}</div>
+                      <div className="text-[11px] text-brandText/60 leading-tight">Super Admin</div>
+                    </div>
+                    <ChevronDown className={`h-4 w-4 text-brandText/50 hidden sm:block transition-transform ${menuOpen ? "rotate-180" : ""}`} />
+                  </button>
+                  {menuOpen && (
+                    <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-softLavender bg-offWhite shadow-card p-2">
+                      <div className="px-3 py-2">
+                        <div className="text-sm font-bold text-brandText truncate">{user?.fullName || "Admin"}</div>
+                        <div className="text-xs text-brandText/60 truncate">{user?.email}</div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setActive("Settings");
+                        }}
+                        className="w-full text-left rounded-xl px-3 py-2 text-sm font-semibold text-brandText/80 hover:bg-softLavender/60"
+                      >
+                        Admin settings
+                      </button>
+                      <button
+                        onClick={() => void onLogout()}
+                        className="w-full text-left rounded-xl px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50"
+                      >
+                        Log out
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1119,10 +1494,9 @@ export function AdminClient() {
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-2 rounded-2xl border border-softLavender bg-offWhite px-4 py-2 text-sm font-semibold text-brandText/80 hover:border-primaryPurple/30">
+                  <div className="flex items-center gap-2 rounded-2xl border border-softLavender bg-offWhite px-4 py-2 text-sm font-semibold text-brandText/80">
                     <Calendar className="h-4 w-4 text-brightPurple" />
-                    Aug 30, 2026
-                    <ChevronDown className="h-4 w-4 text-brandText/50" />
+                    {new Date().toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
                   </div>
                 </div>
               </div>
@@ -1150,10 +1524,20 @@ export function AdminClient() {
                       <div className="text-xs text-brandText/60">Search, filter, and manage all Mindora users</div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button className="inline-flex items-center gap-2 rounded-xl border border-softLavender px-3 py-2 text-sm font-semibold text-brandText/70 hover:bg-softLavender/50">
-                        <Filter className="h-4 w-4" /> Filters
-                      </button>
-                      <Button className="rounded-xl h-9">
+                      <label className="inline-flex items-center gap-2 rounded-xl border border-softLavender px-3 py-2 text-sm font-semibold text-brandText/70">
+                        <Filter className="h-4 w-4" />
+                        <select
+                          value={planFilter}
+                          onChange={(e) => setPlanFilter(e.target.value as "all" | "free" | "premium")}
+                          className="bg-transparent outline-none text-brandText/70 cursor-pointer"
+                          aria-label="Filter users by plan"
+                        >
+                          <option value="all">All plans</option>
+                          <option value="free">Free</option>
+                          <option value="premium">Premium</option>
+                        </select>
+                      </label>
+                      <Button className="rounded-xl h-9" onClick={() => setInviteModal(true)}>
                         <Plus className="h-4 w-4 mr-1.5" /> Invite User
                       </Button>
                     </div>
@@ -1220,9 +1604,24 @@ export function AdminClient() {
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <div className="inline-flex gap-1.5">
-                                  <Button size="sm" variant="outline" className="h-8 rounded-xl">Edit</Button>
-                                  <button type="button" aria-label="User actions" className="h-8 w-8 rounded-xl hover:bg-softLavender flex items-center justify-center text-brandText/60">
-                                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 rounded-xl"
+                                    onClick={() => {
+                                      setRoleModal({ userId: u.id, name: u.fullName, role: u.role });
+                                      setRoleDraft(u.role === "admin" ? "admin" : "user");
+                                    }}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${u.fullName}`}
+                                    onClick={() => void removeUser(u.id, u.fullName)}
+                                    className="h-8 w-8 rounded-xl hover:bg-red-50 flex items-center justify-center text-red-500"
+                                  >
+                                    <Trash2 className="h-4 w-4" aria-hidden="true" />
                                   </button>
                                 </div>
                               </td>
@@ -1231,6 +1630,258 @@ export function AdminClient() {
                         )}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              )}
+
+              {active === "Posts" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Community Posts</div>
+                        <div className="text-xs text-brandText/60">
+                          Browse and review the latest community discussions
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        className="rounded-xl h-9"
+                        onClick={() => void loadCommunityPosts()}
+                        disabled={communityLoading}
+                      >
+                        <RefreshCw className={`h-4 w-4 mr-1.5 ${communityLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                      {[
+                        { label: "Total Posts", value: fmtNum(stats?.totalPosts ?? communityPosts.length), tone: "#6D3FE8", Icon: MessageSquareText },
+                        { label: "Likes", value: fmtNum(communityPosts.reduce((s, p) => s + p.likesCount, 0)), tone: "#EC4899", Icon: Heart },
+                        { label: "Comments", value: fmtNum(communityPosts.reduce((s, p) => s + p.commentsCount, 0)), tone: "#3B82F6", Icon: MessageSquare },
+                        { label: "Categories", value: fmtNum(postCategories.length), tone: "#D9B86C", Icon: Filter },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div
+                            className="h-9 w-9 rounded-xl flex items-center justify-center mb-2"
+                            style={{ background: s.tone + "22", color: s.tone }}
+                          >
+                            <s.Icon className="h-4 w-4" />
+                          </div>
+                          <div className="text-2xl font-bold text-brandText">{s.value}</div>
+                          <div className="text-xs font-semibold text-brandText/60">{s.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div className="text-base font-bold text-brandText">All Posts</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center rounded-xl border border-softLavender bg-offWhite pl-3 pr-2 py-2">
+                          <Search className="h-4 w-4 text-brandText/50" />
+                          <input
+                            value={postQuery}
+                            onChange={(e) => setPostQuery(e.target.value)}
+                            placeholder="Search posts..."
+                            className="w-44 bg-transparent outline-none text-sm text-brandText placeholder:text-brandText/40 px-2"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-2 rounded-xl border border-softLavender px-3 py-2 text-sm font-semibold text-brandText/70">
+                          <Filter className="h-4 w-4" />
+                          <select
+                            value={postCategoryFilter}
+                            onChange={(e) => setPostCategoryFilter(e.target.value)}
+                            className="bg-transparent outline-none text-brandText/70 cursor-pointer"
+                            aria-label="Filter posts by category"
+                          >
+                            <option value="all">All categories</option>
+                            {postCategories.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[760px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">Author</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Category</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Content</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Engagement</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium">Posted</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {communityLoading ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                Loading posts…
+                              </td>
+                            </tr>
+                          ) : communityError ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-red-600">
+                                {communityError}
+                              </td>
+                            </tr>
+                          ) : filteredCommunityPosts.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                {communityPosts.length === 0
+                                  ? "No community posts yet."
+                                  : "No posts match this view."}
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredCommunityPosts.map((p, i) => (
+                              <tr key={p.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3 text-sm font-semibold text-brandText whitespace-nowrap">
+                                  {p.isAnonymous ? "Anonymous" : p.authorName}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span className="inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 bg-lavender/30 text-primaryPurple">
+                                    {p.category}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/80 max-w-[280px] truncate">{p.content}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-1 mr-3">
+                                    <Heart className="h-3.5 w-3.5 text-pink-500" />
+                                    {p.likesCount}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <MessageSquare className="h-3.5 w-3.5 text-sky-500" />
+                                    {p.commentsCount}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">
+                                  {p.createdAt ? new Date(p.createdAt).toLocaleDateString() : "—"}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {active === "Comments" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Comments</div>
+                        <div className="text-xs text-brandText/60">
+                          Review the latest comments shared across community posts
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        className="rounded-xl h-9"
+                        onClick={() => void loadComments()}
+                        disabled={commentsLoading}
+                      >
+                        <RefreshCw className={`h-4 w-4 mr-1.5 ${commentsLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                      {[
+                        { label: "Total Comments", value: fmtNum(stats?.totalComments ?? comments.length), tone: "#3B82F6", Icon: MessageSquare },
+                        { label: "Loaded", value: fmtNum(comments.length), tone: "#6D3FE8", Icon: MessagesSquare },
+                        { label: "Likes", value: fmtNum(comments.reduce((s, c) => s + c.likesCount, 0)), tone: "#EC4899", Icon: Heart },
+                        { label: "Unique Authors", value: fmtNum(new Set(comments.map((c) => commentAuthorName(c))).size), tone: "#D9B86C", Icon: Users },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div
+                            className="h-9 w-9 rounded-xl flex items-center justify-center mb-2"
+                            style={{ background: s.tone + "22", color: s.tone }}
+                          >
+                            <s.Icon className="h-4 w-4" />
+                          </div>
+                          <div className="text-2xl font-bold text-brandText">{s.value}</div>
+                          <div className="text-xs font-semibold text-brandText/60">{s.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div className="text-base font-bold text-brandText">All Comments</div>
+                      <label className="flex items-center rounded-xl border border-softLavender bg-offWhite pl-3 pr-2 py-2">
+                        <Search className="h-4 w-4 text-brandText/50" />
+                        <input
+                          value={commentQuery}
+                          onChange={(e) => setCommentQuery(e.target.value)}
+                          placeholder="Search comments..."
+                          className="w-44 bg-transparent outline-none text-sm text-brandText placeholder:text-brandText/40 px-2"
+                        />
+                      </label>
+                    </div>
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[720px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">Author</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Comment</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Likes</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Post</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium">Posted</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {commentsLoading ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                Loading comments…
+                              </td>
+                            </tr>
+                          ) : commentsError ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-red-600">
+                                {commentsError}
+                              </td>
+                            </tr>
+                          ) : filteredComments.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                {comments.length === 0
+                                  ? "No comments yet."
+                                  : "No comments match this view."}
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredComments.map((c, i) => (
+                              <tr key={c.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3 text-sm font-semibold text-brandText whitespace-nowrap">{commentAuthorName(c)}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/80 max-w-[320px] truncate">{c.content}</td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Heart className="h-3.5 w-3.5 text-pink-500" />
+                                    {c.likesCount}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-xs text-brandText/50 whitespace-nowrap">
+                                  {c.postId ? c.postId.slice(0, 8) + "…" : "—"}
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">
+                                  {c.createdAt ? new Date(c.createdAt).toLocaleDateString() : "—"}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1307,7 +1958,30 @@ export function AdminClient() {
                           <span className="inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 bg-emerald-50 text-emerald-700">
                             {a.published ? "Published" : "Draft"}
                           </span>
-                          <Button variant="outline" size="sm" className="h-8 rounded-xl">Edit</Button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${a.title}`}
+                            onClick={async () => {
+                              setAudioBusyId(a.id);
+                              try {
+                                await deleteAudio(a.id);
+                                await fetchStats();
+                                setConfirmToast("Audio track removed.");
+                              } catch (e) {
+                                setConfirmToast(
+                                  e instanceof Error
+                                    ? e.message
+                                    : "We couldn't remove this audio track right now."
+                                );
+                              } finally {
+                                setAudioBusyId(null);
+                              }
+                            }}
+                            disabled={audioBusyId === a.id}
+                            className="h-8 w-8 rounded-xl hover:bg-red-50 text-brandText/40 hover:text-red-500 flex items-center justify-center disabled:opacity-50"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
                         </div>
                       </li>
                     ))}
@@ -1833,25 +2507,99 @@ export function AdminClient() {
                 </div>
               )}
 
-              {active !== "Dashboard" &&
-                active !== "Users" &&
-                active !== "Reports" &&
-                active !== "Affirmations" &&
-                active !== "Audio" &&
-                active !== "Challenges" &&
-                active !== "Subscriptions" &&
-                active !== "Content" && (
-                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-10 text-center">
-                    <div className="mx-auto h-14 w-14 rounded-2xl bg-softLavender flex items-center justify-center mb-4">
-                      <Sparkles className="h-6 w-6 text-primaryPurple" />
+              {active === "Settings" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-lg font-bold text-brandText">Admin Settings</div>
+                    <div className="text-xs text-brandText/60 mb-4">
+                      Manage your admin account, notifications, and team access
                     </div>
-                    <h3 className="text-lg font-bold text-brandText mb-1">{active} module</h3>
-                    <p className="text-sm text-brandText/60 max-w-md mx-auto">
-                      Management UI for <span className="font-semibold">{active}</span> module is fully accessible to admins.
-                      Use the sidebar to navigate between fully built sections, or click Quick Actions to jump directly.
-                    </p>
+                    <div className="flex items-center gap-4 rounded-2xl border border-softLavender p-4">
+                      <div className="relative h-14 w-14 rounded-full overflow-hidden ring-2 ring-softLavender bg-lavender shrink-0">
+                        {user?.avatar ? (
+                          <img src={user.avatar} alt={user.fullName} className="h-full w-full object-cover" />
+                        ) : (
+                          <span className="absolute inset-0 flex items-center justify-center text-lg font-bold text-primaryPurple">
+                            <User className="h-6 w-6" />
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-base font-bold text-brandText truncate">{user?.fullName || "Admin"}</div>
+                        <div className="text-sm text-brandText/60 truncate">{user?.email}</div>
+                        <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-primaryPurple/10 text-primaryPurple text-xs font-semibold px-2.5 py-0.5">
+                          <Crown className="h-3 w-3" /> Super Admin
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                )}
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-base font-bold text-brandText mb-1">Notifications</div>
+                    <div className="text-xs text-brandText/60 mb-4">Choose what lands in your inbox</div>
+                    <ul className="space-y-2">
+                      {[
+                        { key: "newReports" as const, label: "New reports", detail: "Get notified when a post or comment is reported." },
+                        { key: "weeklyDigest" as const, label: "Weekly digest", detail: "A weekly summary of community and growth metrics." },
+                      ].map((p) => (
+                        <li key={p.key} className="flex items-center justify-between gap-3 rounded-2xl border border-softLavender/60 p-4">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-brandText">{p.label}</div>
+                            <div className="text-xs text-brandText/60">{p.detail}</div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={adminPrefs[p.key]}
+                            aria-label={`Toggle ${p.label}`}
+                            onClick={() => togglePref(p.key)}
+                            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                              adminPrefs[p.key] ? "bg-primaryPurple" : "bg-softLavender"
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-0.5 h-5 w-5 rounded-full bg-offWhite shadow transition-transform ${
+                                adminPrefs[p.key] ? "translate-x-[22px]" : "translate-x-0.5"
+                              }`}
+                            />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-base font-bold text-brandText mb-1">Team Access</div>
+                    <div className="text-xs text-brandText/60 mb-4">Invite new members to Mindora</div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button className="rounded-xl h-9" onClick={() => setInviteModal(true)}>
+                        <UserPlus className="h-4 w-4 mr-1.5" /> Invite User
+                      </Button>
+                      <Button variant="outline" className="rounded-xl h-9" onClick={() => void copyInviteLink()}>
+                        {linkCopied ? <CheckCircle2 className="h-4 w-4 mr-1.5" /> : <Copy className="h-4 w-4 mr-1.5" />}
+                        {linkCopied ? "Link copied" : "Copy invite link"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="text-base font-bold text-brandText mb-1">Session</div>
+                    <div className="text-xs text-brandText/60 mb-4">Refresh data or sign out of the admin panel</div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" className="rounded-xl h-9" onClick={() => void fetchStats()} disabled={loading}>
+                        <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? "animate-spin" : ""}`} /> Refresh data
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => void onLogout()}
+                        className="rounded-xl h-9 px-4 text-sm font-semibold text-red-600 border border-red-200 hover:bg-red-50 inline-flex items-center"
+                      >
+                        <LogOut className="h-4 w-4 mr-1.5" /> Log out
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right column */}
@@ -1922,7 +2670,10 @@ export function AdminClient() {
               <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
                 <div className="flex items-center justify-between mb-3">
                   <div className="text-base font-bold text-brandText">Recent Activity</div>
-                  <button className="text-xs font-semibold text-brightPurple hover:text-primaryPurple inline-flex items-center gap-1">
+                  <button
+                    onClick={() => setActivityOpen(true)}
+                    className="text-xs font-semibold text-brightPurple hover:text-primaryPurple inline-flex items-center gap-1"
+                  >
                     View All <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -2200,6 +2951,112 @@ export function AdminClient() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Manage user role modal */}
+      <Modal
+        open={!!roleModal}
+        onClose={() => setRoleModal(null)}
+        title={roleModal ? `Manage ${roleModal.name}` : "Manage user"}
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Role</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["user", "admin"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  aria-pressed={roleDraft === r}
+                  onClick={() => setRoleDraft(r)}
+                  className={`rounded-xl border px-3 py-2.5 text-sm font-semibold capitalize transition-colors ${
+                    roleDraft === r
+                      ? "border-primaryPurple bg-primaryPurple/10 text-primaryPurple"
+                      : "border-softLavender text-brandText/70 hover:bg-softLavender/60"
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (roleModal) {
+                  const { userId, name } = roleModal;
+                  setRoleModal(null);
+                  void removeUser(userId, name);
+                }
+              }}
+              className="rounded-xl h-9 px-4 text-sm font-semibold text-red-600 border border-red-200 hover:bg-red-50"
+            >
+              Remove user
+            </button>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" className="rounded-xl h-9" onClick={() => setRoleModal(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="rounded-xl h-9"
+                loading={roleSaving}
+                disabled={!roleModal || roleDraft === roleModal.role}
+                onClick={() => roleModal && void changeUserRole(roleModal.userId, roleDraft)}
+              >
+                Save role
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Invite user modal */}
+      <Modal open={inviteModal} onClose={() => setInviteModal(false)} title="Invite a new member">
+        <div className="space-y-4">
+          <p className="text-sm text-brandText/70">
+            Share this sign-up link with anyone you&apos;d like to invite to Mindora.
+          </p>
+          <div className="flex items-center gap-2 rounded-xl border border-softLavender bg-softLavender/30 px-3 py-2.5">
+            <span className="flex-1 truncate text-sm text-brandText/80">
+              {typeof window !== "undefined" ? `${window.location.origin}/signup` : "/signup"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyInviteLink()}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-primaryPurple text-offWhite text-xs font-semibold px-3 py-1.5 hover:bg-deepPurple"
+            >
+              {linkCopied ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {linkCopied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <div className="flex justify-end pt-1">
+            <Button type="button" className="rounded-xl h-9" onClick={() => setInviteModal(false)}>
+              Done
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Recent activity modal */}
+      <Modal open={activityOpen} onClose={() => setActivityOpen(false)} title="Recent Activity">
+        <ul className="space-y-3 max-h-[60vh] overflow-y-auto">
+          {notifItems.length === 0 ? (
+            <li className="text-sm text-brandText/50">You&apos;re all caught up.</li>
+          ) : (
+            notifItems.map((a) => (
+              <li key={a.id} className="flex items-start gap-3">
+                <ActivityIconTone icon={a.icon} tone={a.tone} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-brandText truncate">{a.title}</div>
+                  <div className="text-xs text-brandText/60 truncate">{a.detail}</div>
+                  <div className="text-[11px] text-brandText/40 mt-0.5">{a.time}</div>
+                </div>
+              </li>
+            ))
+          )}
+        </ul>
       </Modal>
 
       {/* Confirm toast */}
