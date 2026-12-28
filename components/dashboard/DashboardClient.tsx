@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { Button } from "@/components/ui/Button";
-import { useAuth, type MindoraUser, type CommunityPostRecord, type DailyAffirmation as DailyAffirmationType, type SavedItemRecord } from "@/components/auth/AuthContext";
+import { useAuth, type MindoraUser, type CommunityPostRecord, type DailyAffirmation as DailyAffirmationType, type SavedItemRecord, type AudioItem } from "@/components/auth/AuthContext";
 import {
   LayoutDashboard,
   UserCircle2,
@@ -38,8 +38,11 @@ import {
   Flower2,
   Menu,
   Check,
+  Lock,
   X,
 } from "lucide-react";
+import { computeMoodStreak } from "@/lib/utils";
+import type { MoodRecord } from "@/lib/firebase/functions";
 
 /* ---------------- Nav ----------------- */
 
@@ -61,14 +64,100 @@ const MOODS = [
   { e: "😤", label: "Stressed", bg: "#FEE2E2", ring: "#F87171" },
 ];
 
-const AUDIO_ICONS = [
-  { label: "Rain", icon: "💧", bg: "linear-gradient(135deg,#3B1F6B,#5B3FA8)", title: "Rain Sounds", sub: "Deep relaxation", minutes: 10 },
-  { label: "Ocean", icon: "🌊", bg: "linear-gradient(135deg,#4B6BFF,#5B3FA8)", title: "Ocean Waves", sub: "Calm and steady", minutes: 12 },
-  { label: "Forest", icon: "🌲", bg: "linear-gradient(135deg,#14532D,#1E6F5C)", title: "Forest Ambience", sub: "Focus and grounding", minutes: 15 },
-  { label: "Night", icon: "🌙", bg: "linear-gradient(135deg,#1a0f30,#3B1F6B)", title: "Night Sounds", sub: "Drift into sleep", minutes: 20 },
-  { label: "Breathing", icon: "🫧", bg: "linear-gradient(135deg,#5B3FA8,#8B5CF6)", title: "Guided Breathing", sub: "4-7-8 reset", minutes: 8 },
-  { label: "Piano", icon: "🎵", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)", title: "Soft Piano", sub: "Gentle meditation", minutes: 30 },
+/* How many tracks free members can preview before hitting the paywall.
+   Configurable via NEXT_PUBLIC_FREE_TRACK_LIMIT (defaults to 2). */
+const parsedFreeTrackLimit = Number(process.env.NEXT_PUBLIC_FREE_TRACK_LIMIT);
+const FREE_TRACK_LIMIT =
+  Number.isFinite(parsedFreeTrackLimit) && parsedFreeTrackLimit >= 0
+    ? parsedFreeTrackLimit
+    : 2;
+
+type UpsellReason = "audio" | "saves" | "insights";
+
+const UPSELL_COPY: Record<
+  UpsellReason,
+  {title: string; body: string; bullets: string[]}
+> = {
+  audio: {
+    title: "Unlock the full audio library",
+    body: `The free plan plays the first ${FREE_TRACK_LIMIT} tracks. Go Premium for unlimited sleep sounds, guided breathing, and calming sessions.`,
+    bullets: [
+      "Unlimited access to every track",
+      "New calming sessions every week",
+      "Ad-free listening and offline access",
+    ],
+  },
+  saves: {
+    title: "Save without limits",
+    body: "You've hit the free plan's saved-items limit. Upgrade to Premium to keep everything you love in one place.",
+    bullets: [
+      "Unlimited saved affirmations, audio and articles",
+      "Your collection synced across devices",
+      "Ad-free, distraction-free experience",
+    ],
+  },
+  insights: {
+    title: "See the full picture",
+    body: "Advanced mood insights — trends, patterns and streaks — are part of Premium.",
+    bullets: [
+      "Mood trends and emotional patterns",
+      "Streaks and weekly progress tracking",
+      "Personalised wellness insights",
+    ],
+  },
+};
+
+function isPremiumLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /premium|saved items|upgrade|limit/i.test(msg);
+}
+
+type UITrack = {
+  id: string;
+  label: string;
+  icon: string;
+  bg: string;
+  title: string;
+  sub: string;
+  minutes: number;
+  url?: string;
+};
+
+/* Default visuals used when the admin hasn't published any tracks yet, or when
+   a track has no uploaded file. These are UI-only (no audio source). */
+const AUDIO_ICONS: UITrack[] = [
+  { id: "rain", label: "Rain", icon: "💧", bg: "linear-gradient(135deg,#3B1F6B,#5B3FA8)", title: "Rain Sounds", sub: "Deep relaxation", minutes: 10 },
+  { id: "ocean", label: "Ocean", icon: "🌊", bg: "linear-gradient(135deg,#4B6BFF,#5B3FA8)", title: "Ocean Waves", sub: "Calm and steady", minutes: 12 },
+  { id: "forest", label: "Forest", icon: "🌲", bg: "linear-gradient(135deg,#14532D,#1E6F5C)", title: "Forest Ambience", sub: "Focus and grounding", minutes: 15 },
+  { id: "night", label: "Night", icon: "🌙", bg: "linear-gradient(135deg,#1a0f30,#3B1F6B)", title: "Night Sounds", sub: "Drift into sleep", minutes: 20 },
+  { id: "breathing", label: "Breathing", icon: "🫧", bg: "linear-gradient(135deg,#5B3FA8,#8B5CF6)", title: "Guided Breathing", sub: "4-7-8 reset", minutes: 8 },
+  { id: "piano", label: "Piano", icon: "🎵", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)", title: "Soft Piano", sub: "Gentle meditation", minutes: 30 },
 ];
+
+const AUDIO_CATEGORY_STYLE: Record<string, { icon: string; bg: string }> = {
+  Sleep: { icon: "🌙", bg: "linear-gradient(135deg,#1a0f30,#3B1F6B)" },
+  Nature: { icon: "🌲", bg: "linear-gradient(135deg,#14532D,#1E6F5C)" },
+  Guided: { icon: "🫧", bg: "linear-gradient(135deg,#5B3FA8,#8B5CF6)" },
+  Breathing: { icon: "🌬️", bg: "linear-gradient(135deg,#4B6BFF,#5B3FA8)" },
+  Ambient: { icon: "🎵", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)" },
+  Piano: { icon: "🎹", bg: "linear-gradient(135deg,#6D3FE8,#C9B8F3)" },
+};
+
+/** Map an admin-published audio document into the player's track shape. */
+function trackFromAudioItem(a: AudioItem): UITrack {
+  const style = AUDIO_CATEGORY_STYLE[a.category] ?? AUDIO_CATEGORY_STYLE.Ambient;
+  const minutes = Math.max(1, Math.round((a.durationSec || 240) / 60));
+  return {
+    id: a.id,
+    label: a.title.split(/\s+/)[0] || "Track",
+    icon: style.icon,
+    bg: style.bg,
+    title: a.title,
+    sub: a.category,
+    minutes,
+    url: a.audioUrl ?? undefined,
+  };
+}
 
 /* 4-7-8 breathing cycle used by the 2-minute reset */
 const RESET_TOTAL_SECONDS = 120;
@@ -134,6 +223,9 @@ export function DashboardClient() {
     listCommunityPosts,
     likePost,
     createCommunityPost,
+    listAudios,
+    refreshProfile,
+    openBillingPortal,
   } = useAuth();
   const router = useRouter();
 
@@ -151,14 +243,20 @@ export function DashboardClient() {
   const [likedAffirmation, setLikedAffirmation] = React.useState(false);
   const [savedAffirmation, setSavedAffirmation] = React.useState(false);
   const [audioPlaying, setAudioPlaying] = React.useState(false);
-  const [audioProgress, setAudioProgress] = React.useState(0);
+  const [affirmationPlaying, setAffirmationPlaying] = React.useState(false);
+  const [audioTime, setAudioTime] = React.useState(0);
+  const [audioDuration, setAudioDuration] = React.useState(0);
   const [volume, setVolume] = React.useState(70);
   const [activeAudioIdx, setActiveAudioIdx] = React.useState(0);
   const [audioPlaylistOpen, setAudioPlaylistOpen] = React.useState(false);
+  const [tracks, setTracks] = React.useState<UITrack[]>(AUDIO_ICONS);
+  const audioRef = React.useRef<HTMLAudioElement | null>(null);
 
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [notificationsRead, setNotificationsRead] = React.useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = React.useState(false);
+  const [billingNotice, setBillingNotice] = React.useState<string | null>(null);
+  const [upsell, setUpsell] = React.useState<UpsellReason | null>(null);
 
   const [resetOpen, setResetOpen] = React.useState(false);
   const [resetRunning, setResetRunning] = React.useState(false);
@@ -171,6 +269,7 @@ export function DashboardClient() {
     React.useState<DailyAffirmationType | null>(null);
   const [communityPosts, setCommunityPosts] = React.useState<CommunityPostRecord[]>([]);
   const [savedItems, setSavedItems] = React.useState<SavedItemRecord[]>([]);
+  const [moodHistory, setMoodHistory] = React.useState<MoodRecord[]>([]);
 
   const [newPostOpen, setNewPostOpen] = React.useState(false);
   const [newPostContent, setNewPostContent] = React.useState("");
@@ -200,25 +299,40 @@ export function DashboardClient() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  /* Advance the currently playing audio track */
-  const audioDurationSec = React.useMemo(
-    () => AUDIO_ICONS[activeAudioIdx].minutes * 60,
-    [activeAudioIdx]
+  /* ------- Calming audio: real <audio> playback ------- */
+  const currentTrack = tracks[Math.min(activeAudioIdx, tracks.length - 1)] ?? tracks[0];
+  const hasAudioUrl = Boolean(currentTrack?.url);
+  const audioProgress =
+    audioDuration > 0 ? Math.min(100, (audioTime / audioDuration) * 100) : 0;
+
+  /* Premium gating: free members can preview a limited number of tracks. */
+  const isPremium = user?.plan === "premium";
+  const isTrackLocked = (idx: number) => !isPremium && idx >= FREE_TRACK_LIMIT;
+
+  /* Real check-in streak and last 7 days for the member */
+  const { streak: moodStreak, week: moodWeek } = React.useMemo(
+    () => computeMoodStreak(moodHistory),
+    [moodHistory]
   );
 
+  /* Keep the element volume in sync with the slider */
   React.useEffect(() => {
-    if (!audioPlaying) return;
-    const id = window.setInterval(() => {
-      setAudioProgress((p) => Math.min(100, p + 100 / audioDurationSec));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [audioPlaying, audioDurationSec, activeAudioIdx]);
+    if (audioRef.current) audioRef.current.volume = volume / 100;
+  }, [volume]);
 
+  /* Play / pause the active track, and switch sources when the track changes */
   React.useEffect(() => {
-    if (audioProgress < 100) return;
-    setActiveAudioIdx((i) => (i + 1) % AUDIO_ICONS.length);
-    setAudioProgress(0);
-  }, [audioProgress]);
+    const el = audioRef.current;
+    if (!el) return;
+    if (audioPlaying && currentTrack?.url) {
+      const p = el.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => setAudioPlaying(false));
+      }
+    } else {
+      el.pause();
+    }
+  }, [audioPlaying, activeAudioIdx, currentTrack?.url]);
 
   /* Drive the 2-minute reset countdown */
   React.useEffect(() => {
@@ -241,13 +355,18 @@ export function DashboardClient() {
     let active = true;
     (async () => {
       try {
-        const [aff, posts, saved, moods] = await Promise.all([
+        const [aff, posts, saved, moods, audios] = await Promise.all([
           getDailyAffirmation().catch(() => null),
           listCommunityPosts({limit: 12}).catch(() => []),
           getSavedItems({limit: 100}).catch(() => []),
-          getMoodHistory({limit: 1}).catch(() => []),
+          getMoodHistory({limit: 60}).catch(() => []),
+          listAudios(true).catch(() => []),
         ]);
         if (!active) return;
+        if (audios.length) {
+          setTracks(audios.map(trackFromAudioItem));
+          setActiveAudioIdx(0);
+        }
         if (aff) {
           setDailyAffirmation(aff);
           const alreadySaved = saved.some(
@@ -257,6 +376,7 @@ export function DashboardClient() {
         }
         if (posts.length) setCommunityPosts(posts);
         if (saved.length) setSavedItems(saved);
+        setMoodHistory(moods);
         if (moods.length && moods[0]) {
           setMoodPicked(moods[0].label);
         }
@@ -273,6 +393,7 @@ export function DashboardClient() {
     listCommunityPosts,
     getSavedItems,
     getMoodHistory,
+    listAudios,
   ]);
 
   /* When saved tab changes, re-filter to ensure fresh data */
@@ -327,35 +448,62 @@ export function DashboardClient() {
     return [...pages, ...saved, ...posts].slice(0, 8);
   }, [searchQuery, savedItems, communityPosts]);
 
-  const notifications = React.useMemo(
-    () => [
-      {
+  const notifications = React.useMemo(() => {
+    const items: { id: string; title: string; body: string; href: string }[] = [];
+
+    const checkedInToday = moodWeek.length > 0 && moodWeek[moodWeek.length - 1].done;
+    if (!checkedInToday) {
+      items.push({
         id: "streak",
-        title: "Keep your streak alive",
-        body: `You're on a ${user?.stats.currentStreak ?? 0}-day streak. Check in today to keep it going.`,
-        href: "/dashboard",
-      },
-      {
+        title: moodStreak > 0 ? "Keep your streak alive" : "Start a new streak today",
+        body:
+          moodStreak > 0
+            ? `You're on a ${moodStreak}-day streak. Check in today to keep it going.`
+            : "Log how you're feeling today and begin your check-in streak.",
+        href: "/mood-history",
+      });
+    } else if (moodStreak >= 3) {
+      items.push({
+        id: "streak",
+        title: `${moodStreak} days strong`,
+        body: "You've checked in today — your streak is safe. See your progress.",
+        href: "/mood-history",
+      });
+    }
+
+    if (dailyAffirmation) {
+      items.push({
         id: "affirmation",
         title: "Your daily affirmation is ready",
-        body: dailyAffirmation?.text ?? "A new affirmation is waiting for you.",
+        body: dailyAffirmation.text,
         href: "/dashboard",
-      },
-      {
+      });
+    }
+
+    if (savedItems.length > 0) {
+      items.push({
         id: "saved",
         title: "Revisit your saved content",
-        body: "A few saved items are waiting in your library.",
+        body: `${savedItems.length} saved ${
+          savedItems.length === 1 ? "item is" : "items are"
+        } waiting in your library.`,
         href: "/saved",
-      },
-      {
+      });
+    }
+
+    if (communityPosts.length > 0) {
+      items.push({
         id: "community",
         title: "The community is active",
-        body: "New posts are waiting in the community feed.",
+        body: `${communityPosts.length} ${
+          communityPosts.length === 1 ? "post is" : "posts are"
+        } waiting in the community feed.`,
         href: "/community",
-      },
-    ],
-    [user?.stats.currentStreak, dailyAffirmation]
-  );
+      });
+    }
+
+    return items;
+  }, [moodStreak, moodWeek, dailyAffirmation, savedItems.length, communityPosts.length]);
 
   const visiblePosts = React.useMemo(() => {
     const list = [...communityPosts];
@@ -367,6 +515,18 @@ export function DashboardClient() {
     }
     return list.filter((post) => post.authorId === user?.id);
   }, [communityPosts, feedTab, user?.id]);
+
+  /* After a successful Stripe checkout, refresh the plan and confirm it. */
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("checkout") !== "success") return;
+    void refreshProfile();
+    setBillingNotice("Welcome to Premium! Your subscription is now active.");
+    window.history.replaceState(null, "", window.location.pathname);
+    const timer = window.setTimeout(() => setBillingNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [refreshProfile]);
 
   const greeting = user ? greetingFor(user.fullName) : greetingFor("Friend");
 
@@ -407,8 +567,9 @@ export function DashboardClient() {
         const list = await getSavedItems({kind: "affirmation", limit: 50});
         setSavedItems(list);
       }
-    } catch {
+    } catch (err) {
       setSavedAffirmation((s) => !s); /* revert on failure */
+      if (isPremiumLimitError(err)) setUpsell("saves");
     }
   };
 
@@ -423,8 +584,9 @@ export function DashboardClient() {
       });
       const list = await getSavedItems({kind, limit: 50});
       setSavedItems(list);
-    } catch {
+    } catch (err) {
       setSavedSaved((s) => ({...s, [i]: currentlySaved}));
+      if (isPremiumLimitError(err)) setUpsell("saves");
     }
   };
 
@@ -501,17 +663,36 @@ export function DashboardClient() {
   };
 
   const selectAudioTrack = (idx: number) => {
+    if (isTrackLocked(idx)) {
+      setUpsell("audio");
+      return;
+    }
     setActiveAudioIdx(idx);
-    setAudioProgress(0);
+    setAudioTime(0);
+    setAudioDuration(0);
     setAudioPlaying(true);
   };
 
+  const toggleAudioPlay = () => {
+    if (!hasAudioUrl) return;
+    setAudioPlaying((p) => !p);
+  };
+
   const onPrevTrack = () => {
-    selectAudioTrack((activeAudioIdx - 1 + AUDIO_ICONS.length) % AUDIO_ICONS.length);
+    selectAudioTrack((activeAudioIdx - 1 + tracks.length) % tracks.length);
   };
 
   const onNextTrack = () => {
-    selectAudioTrack((activeAudioIdx + 1) % AUDIO_ICONS.length);
+    selectAudioTrack((activeAudioIdx + 1) % tracks.length);
+  };
+
+  const onSeekAudio = (clientX: number, trackEl: HTMLElement) => {
+    const el = audioRef.current;
+    if (!el || !audioDuration) return;
+    const rect = trackEl.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    el.currentTime = ratio * audioDuration;
+    setAudioTime(ratio * audioDuration);
   };
 
   const openReset = () => {
@@ -781,7 +962,7 @@ export function DashboardClient() {
                 className="relative h-11 w-11 rounded-2xl border border-lavender/50 bg-white flex items-center justify-center text-brandSecondaryText hover:text-brandText transition"
               >
                 <Bell className="h-5 w-5" />
-                {!notificationsRead && (
+                {!notificationsRead && notifications.length > 0 && (
                   <span className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" />
                 )}
               </button>
@@ -808,25 +989,31 @@ export function DashboardClient() {
                       </button>
                     </div>
                     <ul className="max-h-[60vh] overflow-y-auto py-1 sm:max-h-80">
-                      {notifications.map((n) => (
-                        <li key={n.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNotifOpen(false);
-                              router.push(n.href);
-                            }}
-                            className="w-full text-left px-4 py-3 hover:bg-softLavender/70 transition"
-                          >
-                            <span className="block text-[13px] font-semibold text-brandText">
-                              {n.title}
-                            </span>
-                            <span className="mt-0.5 block text-[12px] text-brandSecondaryText leading-snug">
-                              {n.body}
-                            </span>
-                          </button>
+                      {notifications.length === 0 ? (
+                        <li className="px-4 py-6 text-center text-[13px] text-brandSecondaryText">
+                          You&apos;re all caught up.
                         </li>
-                      ))}
+                      ) : (
+                        notifications.map((n) => (
+                          <li key={n.id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNotifOpen(false);
+                                router.push(n.href);
+                              }}
+                              className="w-full text-left px-4 py-3 hover:bg-softLavender/70 transition"
+                            >
+                              <span className="block text-[13px] font-semibold text-brandText">
+                                {n.title}
+                              </span>
+                              <span className="mt-0.5 block text-[12px] text-brandSecondaryText leading-snug">
+                                {n.body}
+                              </span>
+                            </button>
+                          </li>
+                        ))
+                      )}
                     </ul>
                   </div>
                 </>
@@ -920,6 +1107,20 @@ export function DashboardClient() {
 
         {/* Content */}
         <div className="px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
+          {billingNotice && (
+            <div className="mb-6 flex items-center gap-3 rounded-2xl border border-emerald-300/60 bg-emerald-50 px-5 py-3.5 text-sm font-medium text-emerald-800 shadow-card">
+              <Check className="h-5 w-5 shrink-0" />
+              <span>{billingNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setBillingNotice(null)}
+                className="ml-auto text-emerald-700 transition-colors hover:text-emerald-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
           {/* Hero Banner */}
           <section className="relative rounded-[2rem] overflow-hidden p-5 sm:p-6 md:p-10 mb-6 lg:mb-8">
             <div
@@ -1148,8 +1349,8 @@ export function DashboardClient() {
                       <button
                         type="button"
                         className="flex items-center gap-2 rounded-full bg-white/95 text-deepPurple font-semibold text-sm px-4 py-2.5 hover:bg-white transition shadow-card"
-                        onClick={() => setAudioPlaying((p) => !p)}
-                        aria-label={audioPlaying ? "Pause affirmation" : "Play affirmation"}
+                        onClick={() => setAffirmationPlaying((p) => !p)}
+                        aria-label={affirmationPlaying ? "Pause affirmation" : "Play affirmation"}
                       >
                         <span className="h-6 w-6 rounded-full bg-brightPurple text-offWhite flex items-center justify-center">
                           <Play className="h-3 w-3 ml-0.5" fill="currentColor" />
@@ -1183,26 +1384,30 @@ export function DashboardClient() {
                   </div>
                 </section>
 
-                {/* 14 DAY STREAK */}
+                {/* CHECK-IN STREAK */}
                 <section className="md:col-span-2 rounded-3xl bg-white border border-lavender/50 shadow-card p-5 md:p-6">
                   <div className="flex items-start justify-between mb-3">
                     <div>
                       <h3 className="font-semibold text-brandText tracking-tight flex items-center gap-2">
                         <Flame className="h-4 w-4 text-orange-500 fill-orange-400" />
-                        14 Day Streak
-                        <Flame className="h-4 w-4 text-orange-500 fill-orange-400" />
+                        {moodStreak > 0 ? `${moodStreak} Day Streak` : "Start Your Streak"}
+                        {moodStreak >= 3 ? (
+                          <Flame className="h-4 w-4 text-orange-500 fill-orange-400" />
+                        ) : null}
                       </h3>
                       <p className="text-[12px] text-brandSecondaryText mt-1">
-                        Consistency is the key to a better you.
+                        {moodStreak > 0
+                          ? "Consistency is the key to a better you."
+                          : "Log a check-in today to begin your streak."}
                       </p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-7 gap-1 sm:gap-1.5 md:gap-2 mt-4 mb-2">
-                    {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((d, i) => {
-                      const filled = i < 6;
+                    {moodWeek.map((day, i) => {
+                      const filled = day.done;
                       return (
-                        <div key={d} className="flex flex-col items-center gap-2">
+                        <div key={`${day.label}-${i}`} className="flex flex-col items-center gap-2">
                           <div
                             className={`aspect-square w-full max-w-[2.25rem] rounded-full flex items-center justify-center text-white text-xs ${
                               filled
@@ -1227,7 +1432,7 @@ export function DashboardClient() {
                             ) : null}
                           </div>
                           <span className="text-[10px] text-brandSecondaryText">
-                            {d}
+                            {day.label}
                           </span>
                         </div>
                       );
@@ -1337,28 +1542,52 @@ export function DashboardClient() {
                     </button>
                   </div>
 
+                  {!isPremium && (
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-softGold/40 bg-softGold/10 px-4 py-2.5">
+                      <p className="text-[12px] font-medium text-brandText">
+                        Free plan plays the first {FREE_TRACK_LIMIT} tracks. Unlock
+                        the full library with Premium.
+                      </p>
+                      <Link
+                        href="/premium"
+                        className="whitespace-nowrap text-[12px] font-semibold text-brightPurple hover:text-primaryPurple"
+                      >
+                        Upgrade
+                      </Link>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 md:gap-3 mb-5">
-                    {AUDIO_ICONS.map((s, idx) => {
+                    {tracks.map((s, idx) => {
                       const active = idx === activeAudioIdx;
+                      const locked = isTrackLocked(idx);
                       return (
                         <button
-                          key={s.label}
+                          key={s.id}
                           type="button"
                           onClick={() => selectAudioTrack(idx)}
                           aria-pressed={active}
-                          className={`group flex flex-col items-center gap-2 rounded-2xl py-3 border transition-all ${
+                          aria-label={locked ? `${s.label} (Premium)` : s.label}
+                          className={`relative group flex flex-col items-center gap-2 rounded-2xl py-3 border transition-all ${
                             active
                               ? "bg-softLavender border-brightPurple/60 shadow-soft"
                               : "bg-softLavender/40 border-transparent hover:bg-softLavender"
                           }`}
                         >
                           <div
-                            className="aspect-square w-full max-w-[2.75rem] rounded-full flex items-center justify-center text-lg md:max-w-[3rem]"
+                            className={`aspect-square w-full max-w-[2.75rem] rounded-full flex items-center justify-center text-lg md:max-w-[3rem] ${
+                              locked ? "opacity-60" : ""
+                            }`}
                             style={{ background: s.bg }}
                           >
                             <span className="drop-shadow">{s.icon}</span>
                           </div>
-                          <span className="text-[11px] font-medium text-brandText">
+                          {locked && (
+                            <span className="absolute right-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-softGold text-deepPurple shadow-soft">
+                              <Lock className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                          <span className="text-[11px] font-medium text-brandText max-w-full truncate px-0.5">
                             {s.label}
                           </span>
                         </button>
@@ -1366,12 +1595,23 @@ export function DashboardClient() {
                     })}
                   </div>
 
+                  {/* Real audio element driving playback */}
+                  <audio
+                    ref={audioRef}
+                    src={currentTrack?.url}
+                    preload="metadata"
+                    onLoadedMetadata={(e) => setAudioDuration(e.currentTarget.duration || 0)}
+                    onTimeUpdate={(e) => setAudioTime(e.currentTarget.currentTime)}
+                    onEnded={onNextTrack}
+                    className="hidden"
+                  />
+
                   {/* Now Playing row */}
                   <div className="rounded-2xl bg-softLavender/70 p-4 flex flex-col gap-3">
                     <div className="flex items-center gap-3">
                       <div
                         className="h-16 w-20 rounded-2xl overflow-hidden shrink-0"
-                        style={{ background: AUDIO_ICONS[activeAudioIdx].bg }}
+                        style={{ background: currentTrack.bg }}
                       >
                         <div className="relative w-full h-full flex items-end p-2">
                           <div className="absolute top-2 left-3 h-6 w-6 rounded-full bg-white/40 blur-[1px]" />
@@ -1379,7 +1619,7 @@ export function DashboardClient() {
                             className="absolute top-3 right-2 text-[14px]"
                             aria-hidden
                           >
-                            {AUDIO_ICONS[activeAudioIdx].icon}
+                            {currentTrack.icon}
                           </div>
                           <svg
                             viewBox="0 0 80 40"
@@ -1399,22 +1639,27 @@ export function DashboardClient() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-brandText truncate">
-                          {AUDIO_ICONS[activeAudioIdx].title}
+                          {currentTrack.title}
                         </div>
                         <div className="text-[12px] text-brandSecondaryText truncate">
-                          {AUDIO_ICONS[activeAudioIdx].sub} · {AUDIO_ICONS[activeAudioIdx].minutes} min
+                          {currentTrack.sub} · {currentTrack.minutes} min
+                          {!hasAudioUrl && " · no audio yet"}
                         </div>
-                        <div className="mt-2 h-1.5 rounded-full bg-lavender/70 overflow-hidden">
+                        <div
+                          className={`mt-2 h-1.5 rounded-full bg-lavender/70 overflow-hidden ${
+                            hasAudioUrl ? "cursor-pointer" : ""
+                          }`}
+                          onClick={(e) => onSeekAudio(e.clientX, e.currentTarget)}
+                          role="presentation"
+                        >
                           <div
                             className="h-full bg-brightPurple rounded-full transition-all"
                             style={{ width: `${audioProgress}%` }}
                           />
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[10px] text-brandSecondaryText">
-                          <span>
-                            {formatClock((audioProgress / 100) * audioDurationSec)}
-                          </span>
-                          <span>{formatClock(audioDurationSec)}</span>
+                          <span>{formatClock(audioTime)}</span>
+                          <span>{formatClock(audioDuration || currentTrack.minutes * 60)}</span>
                         </div>
                       </div>
                     </div>
@@ -1432,8 +1677,9 @@ export function DashboardClient() {
                         <button
                           type="button"
                           aria-label={audioPlaying ? "Pause track" : "Play track"}
-                          onClick={() => setAudioPlaying((p) => !p)}
-                          className="h-11 w-11 md:h-12 md:w-12 rounded-full text-offWhite flex items-center justify-center shrink-0"
+                          onClick={toggleAudioPlay}
+                          disabled={!hasAudioUrl}
+                          className="h-11 w-11 md:h-12 md:w-12 rounded-full text-offWhite flex items-center justify-center shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                           style={{
                             background:
                               "linear-gradient(135deg,#6D3FE8 0%,#5B3FA8 100%)",
@@ -1522,10 +1768,11 @@ export function DashboardClient() {
                           Playlist
                         </div>
                         <ul className="max-h-72 overflow-y-auto py-1">
-                          {AUDIO_ICONS.map((s, idx) => {
+                          {tracks.map((s, idx) => {
                             const active = idx === activeAudioIdx;
+                            const locked = isTrackLocked(idx);
                             return (
-                              <li key={s.label}>
+                              <li key={s.id}>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1549,7 +1796,11 @@ export function DashboardClient() {
                                       {s.minutes} min
                                     </span>
                                   </span>
-                                  {active && <Play className="h-3.5 w-3.5" fill="currentColor" />}
+                                  {locked ? (
+                                    <Lock className="h-3.5 w-3.5 text-softGold" />
+                                  ) : (
+                                    active && <Play className="h-3.5 w-3.5" fill="currentColor" />
+                                  )}
                                 </button>
                               </li>
                             );
@@ -2065,6 +2316,76 @@ export function DashboardClient() {
           </div>
         </div>
       )}
+
+      {/* Premium upsell (locked audio / save limit / advanced insights) */}
+      {upsell && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-deepPurple/40 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl bg-white border border-lavender/50 shadow-2xl overflow-hidden">
+            <div className="relative bg-gradient-to-br from-deepPurple via-[#2a1850] to-primaryPurple px-6 py-7 text-offWhite">
+              <div
+                aria-hidden
+                className="pointer-events-none absolute -top-16 -right-10 h-40 w-40 rounded-full bg-brightPurple/40 blur-3xl"
+              />
+              <div className="relative flex items-start justify-between">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-softGold text-deepPurple shadow-soft">
+                  <Lock className="h-6 w-6" />
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setUpsell(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-lavender hover:bg-offWhite/10 hover:text-offWhite"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <h3 className="relative mt-4 text-2xl font-semibold tracking-tight">
+                {UPSELL_COPY[upsell].title}
+              </h3>
+              <p className="relative mt-2 text-sm leading-relaxed text-lavender/85">
+                {UPSELL_COPY[upsell].body}
+              </p>
+            </div>
+            <div className="px-6 py-5">
+              <ul className="space-y-3">
+                {UPSELL_COPY[upsell].bullets.map((f) => (
+                  <li key={f} className="flex items-center gap-3">
+                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brightPurple text-offWhite">
+                      <Check className="h-3.5 w-3.5 stroke-[3]" />
+                    </span>
+                    <span className="text-sm text-brandText">{f}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-end">
+                <Button
+                  size="md"
+                  variant="ghost"
+                  className="w-full justify-center sm:w-auto"
+                  onClick={() => setUpsell(null)}
+                >
+                  Maybe later
+                </Button>
+                <Button
+                  size="md"
+                  variant="primary"
+                  asChild
+                  className="w-full justify-center sm:w-auto"
+                >
+                  <Link
+                    href="/premium"
+                    onClick={() => setUpsell(null)}
+                    className="inline-flex items-center gap-2"
+                  >
+                    Upgrade to Premium
+                    <ArrowRight className="h-4 w-4" />
+                  </Link>
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2072,6 +2393,26 @@ export function DashboardClient() {
 /* -------- Subcomponent: right sidebar profile card --------- */
 function UserProfileCard({ user }: { user: MindoraUser }) {
   const stats = user.stats;
+  const { openBillingPortal } = useAuth();
+  const [billingPending, setBillingPending] = React.useState(false);
+  const [billingError, setBillingError] = React.useState<string | null>(null);
+
+  const isPremium = user.plan === "premium";
+  const canManageBilling = isPremium && user.role !== "admin";
+
+  const handleManageBilling = async () => {
+    setBillingError(null);
+    setBillingPending(true);
+    try {
+      await openBillingPortal();
+    } catch (err) {
+      setBillingError(
+        err instanceof Error ? err.message : "Unable to open billing right now."
+      );
+      setBillingPending(false);
+    }
+  };
+
   return (
     <section className="rounded-3xl bg-white border border-lavender/50 shadow-card p-5">
       <div className="flex items-center gap-3">
@@ -2105,9 +2446,34 @@ function UserProfileCard({ user }: { user: MindoraUser }) {
           <p className="text-[12px] text-brandSecondaryText truncate">
             Mindora Member
           </p>
-          <span className="mt-1 inline-flex items-center rounded-full border border-lavender bg-softLavender text-[10.5px] font-semibold text-brightPurple px-2.5 py-0.5 tracking-wide">
-            {user.plan === "premium" ? "Premium Plan" : "Free Plan"}
-          </span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center rounded-full border border-lavender bg-softLavender text-[10.5px] font-semibold text-brightPurple px-2.5 py-0.5 tracking-wide">
+              {isPremium ? "Premium Plan" : "Free Plan"}
+            </span>
+            {canManageBilling && (
+              <button
+                type="button"
+                onClick={handleManageBilling}
+                disabled={billingPending}
+                className="text-[10.5px] font-semibold text-brightPurple underline-offset-2 hover:underline disabled:opacity-60"
+              >
+                {billingPending ? "Opening…" : "Manage subscription"}
+              </button>
+            )}
+            {!isPremium && (
+              <Link
+                href="/premium"
+                className="text-[10.5px] font-semibold text-softGold underline-offset-2 hover:underline"
+              >
+                Upgrade
+              </Link>
+            )}
+          </div>
+          {billingError && (
+            <p className="mt-2 rounded-xl bg-red-50 px-2.5 py-1.5 text-[10.5px] text-red-600">
+              {billingError}
+            </p>
+          )}
         </div>
       </div>
 

@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { PhoneMockup } from "@/components/ui/PhoneMockup";
+import { useAuth } from "@/components/auth/AuthContext";
 import {
   affirmations,
   benefitsHome,
@@ -13,6 +14,7 @@ import {
   premiumBenefits,
 } from "@/constants";
 import { weekStreakData } from "@/data/mockData";
+import type { MoodRecord } from "@/lib/firebase/functions";
 import {
   ArrowRight,
   Bookmark,
@@ -28,7 +30,7 @@ import {
   Star,
 } from "lucide-react";
 import * as LucideIcons from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, computeMoodStreak } from "@/lib/utils";
 
 const communityCategoryDescriptions: Record<string, string> = {
   "daily-wins": "Celebrate the small steps that move you forward.",
@@ -143,7 +145,32 @@ function HomePhoneScreen() {
   );
 }
 
-function AudioPhoneScreen() {
+type HomeAudioTrack = {
+  id: string;
+  title: string;
+  category: string;
+  durationSec: number;
+  audioUrl?: string | null;
+};
+
+function AudioPhoneScreen({
+  track,
+  playing,
+  progress,
+  hasAudio,
+  onToggle,
+  onPrev,
+  onNext,
+}: {
+  track: HomeAudioTrack;
+  playing: boolean;
+  progress: number;
+  hasAudio: boolean;
+  onToggle: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  const minutes = Math.max(1, Math.round(track.durationSec / 60));
   return (
     <div className="flex flex-col h-full px-4 py-4 text-[11px] bg-gradient-to-b from-deepPurple via-[#2a1850] to-[#1a0f30]">
       <div className="flex items-center justify-between px-1 pt-1 pb-3 text-offWhite">
@@ -152,7 +179,7 @@ function AudioPhoneScreen() {
             <path d="M19 12H5M12 19l-7-7 7-7" />
           </svg>
         </button>
-        <span className="text-[10px] font-semibold">Moonlit Calm</span>
+        <span className="text-[10px] font-semibold">Now Playing</span>
         <button type="button" aria-label="More audio options" className="hover:scale-110 transition-transform">
           <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <circle cx="12" cy="12" r="1" />
@@ -173,28 +200,59 @@ function AudioPhoneScreen() {
       </div>
 
       <div className="mt-4 px-2">
-        <div className="text-offWhite font-semibold text-sm">Moonlit Calm</div>
-        <div className="text-lavender/70 text-[10px] mt-0.5">Ambient • 45 min</div>
+        <div className="text-offWhite font-semibold text-sm truncate">
+          {track.title}
+        </div>
+        <div className="text-lavender/70 text-[10px] mt-0.5 truncate">
+          {track.category} &bull; {minutes} min
+        </div>
       </div>
 
       <div className="mt-4 mx-2">
         <div className="h-1 w-full rounded-full bg-offWhite/15 overflow-hidden">
-          <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-softGold to-lavender" />
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-softGold to-lavender transition-all"
+            style={{ width: `${progress}%` }}
+          />
         </div>
       </div>
 
       <div className="mt-3 flex items-center justify-center gap-6 text-offWhite">
-        <button type="button" aria-label="Previous track" className="hover:scale-110 transition-transform">
+        <button
+          type="button"
+          aria-label="Previous track"
+          onClick={onPrev}
+          disabled={!hasAudio}
+          className="hover:scale-110 transition-transform disabled:opacity-40 disabled:cursor-not-allowed"
+        >
           <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
             <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
           </svg>
         </button>
-        <button type="button" aria-label="Pause audio" className="h-12 w-12 rounded-full bg-offWhite flex items-center justify-center text-deepPurple shadow-glow hover:scale-105 transition-transform">
-          <svg viewBox="0 0 24 24" className="h-6 w-6 ml-0.5" fill="currentColor" aria-hidden="true">
-            <path d="M6 4h4v16H6zm8 0h4v16h-4z" />
-          </svg>
+        <button
+          type="button"
+          aria-label={playing ? "Pause audio" : "Play audio"}
+          onClick={onToggle}
+          disabled={!hasAudio}
+          className="h-12 w-12 rounded-full bg-offWhite flex items-center justify-center text-deepPurple shadow-glow hover:scale-105 transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {playing ? (
+            <svg viewBox="0 0 24 24" className="h-6 w-6" fill="currentColor" aria-hidden="true">
+              <path d="M6 4h4v16H6zm8 0h4v16h-4z" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" className="h-6 w-6 ml-0.5" fill="currentColor" aria-hidden="true">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+          )}
         </button>
-        <button type="button" aria-label="Next track" className="hover:scale-110 transition-transform">
+        <button
+          type="button"
+          aria-label="Next track"
+          onClick={onNext}
+          disabled={!hasAudio}
+          className="hover:scale-110 transition-transform disabled:opacity-40 disabled:cursor-not-allowed"
+        >
           <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
             <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
           </svg>
@@ -478,16 +536,112 @@ function Explore() {
   );
 }
 
+const HOME_AUDIO_PALETTE: string[][] = [
+  ["#5B3FA8", "#24143D"],
+  ["#6D3FE8", "#B9A5E8"],
+  ["#B9A5E8", "#5B3FA8"],
+  ["#D9B86C", "#5B3FA8"],
+  ["#F0EAFB", "#B9A5E8"],
+];
+
+const HOME_AUDIO_FALLBACK: HomeAudioTrack = {
+  id: "moonlit-calm",
+  title: "Moonlit Calm",
+  category: "Ambient",
+  durationSec: 45 * 60,
+  audioUrl: null,
+};
+
 function AudioSection() {
-  const chips = [
-    { label: "Rain", colors: ["#5B3FA8", "#24143D"] },
-    { label: "Ocean", colors: ["#6D3FE8", "#B9A5E8"] },
-    { label: "Forest", colors: ["#B9A5E8", "#5B3FA8"] },
-    { label: "Breathe", colors: ["#D9B86C", "#5B3FA8"] },
-    { label: "Piano", colors: ["#F0EAFB", "#B9A5E8"] },
-  ];
+  const { listAudios } = useAuth();
+  const [tracks, setTracks] = React.useState<HomeAudioTrack[]>([]);
+  const [idx, setIdx] = React.useState(0);
+  const [playing, setPlaying] = React.useState(false);
+  const [time, setTime] = React.useState(0);
+  const [duration, setDuration] = React.useState(0);
+  const audioRef = React.useRef<HTMLAudioElement | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    listAudios(true)
+      .then((items) => {
+        if (!active) return;
+        setTracks(
+          items
+            .filter((a) => Boolean(a.audioUrl))
+            .map<HomeAudioTrack>((a) => ({
+              id: a.id,
+              title: a.title,
+              category: a.category,
+              durationSec: a.durationSec || 240,
+              audioUrl: a.audioUrl,
+            }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [listAudios]);
+
+  const current = tracks[idx] ?? HOME_AUDIO_FALLBACK;
+  const hasAudio = Boolean(current?.audioUrl);
+  const progress =
+    duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
+
+  React.useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing && current?.audioUrl) {
+      const p = el.play();
+      if (p && typeof p.catch === "function") p.catch(() => setPlaying(false));
+    } else {
+      el.pause();
+    }
+  }, [playing, idx, current?.audioUrl]);
+
+  const selectTrack = (i: number) => {
+    setIdx(i);
+    setTime(0);
+    setDuration(0);
+    setPlaying(true);
+  };
+  const togglePlay = () => {
+    if (!hasAudio) return;
+    setPlaying((p) => !p);
+  };
+  const prevTrack = () => {
+    if (tracks.length) selectTrack((idx - 1 + tracks.length) % tracks.length);
+  };
+  const nextTrack = () => {
+    if (tracks.length) selectTrack((idx + 1) % tracks.length);
+  };
+
+  const chips = tracks.length
+    ? tracks.slice(0, 5).map((t, i) => ({
+        label: t.title,
+        colors: HOME_AUDIO_PALETTE[i % HOME_AUDIO_PALETTE.length],
+        trackIndex: i,
+      }))
+    : [
+        { label: "Rain", colors: ["#5B3FA8", "#24143D"], trackIndex: -1 },
+        { label: "Ocean", colors: ["#6D3FE8", "#B9A5E8"], trackIndex: -1 },
+        { label: "Forest", colors: ["#B9A5E8", "#5B3FA8"], trackIndex: -1 },
+        { label: "Breathe", colors: ["#D9B86C", "#5B3FA8"], trackIndex: -1 },
+        { label: "Piano", colors: ["#F0EAFB", "#B9A5E8"], trackIndex: -1 },
+      ];
+
   return (
     <section className="container py-16 md:py-20 relative overflow-hidden">
+      <audio
+        ref={audioRef}
+        src={current?.audioUrl ?? undefined}
+        preload="metadata"
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        onEnded={nextTrack}
+        className="hidden"
+      />
       <svg aria-hidden className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-48 opacity-[0.12] pointer-events-none" viewBox="0 0 1200 200" preserveAspectRatio="none">
         <path d="M0,100 Q60,20 120,100 T240,100 T360,100 T480,100 T600,100 T720,100 T840,100 T960,100 T1080,100 T1200,100" fill="none" stroke="#6D3FE8" strokeWidth="2" />
         <path d="M0,120 Q60,60 120,120 T240,120 T360,120 T480,120 T600,120 T720,120 T840,120 T960,120 T1080,120 T1200,120" fill="none" stroke="#B9A5E8" strokeWidth="2" />
@@ -495,7 +649,15 @@ function AudioSection() {
       <div className="grid lg:grid-cols-2 gap-12 lg:gap-16 items-center">
         <div className="flex justify-center order-2 lg:order-1">
           <PhoneMockup floating blobs>
-            <AudioPhoneScreen />
+            <AudioPhoneScreen
+              track={current ?? HOME_AUDIO_FALLBACK}
+              playing={playing}
+              progress={progress}
+              hasAudio={hasAudio}
+              onToggle={togglePlay}
+              onPrev={prevTrack}
+              onNext={nextTrack}
+            />
           </PhoneMockup>
         </div>
         <div className="order-1 lg:order-2">
@@ -507,22 +669,46 @@ function AudioSection() {
           </p>
 
           <div className="mt-8 flex flex-wrap gap-4 md:gap-5">
-            {chips.map((s) => (
-              <div key={s.label} className="flex flex-col items-center gap-2 group cursor-pointer">
-                <div
-                  className="h-14 w-14 md:h-16 md:w-16 rounded-full shadow-card group-hover:shadow-glow group-hover:scale-110 transition-transform ring-2 ring-white"
-                  style={{ background: `linear-gradient(135deg, ${s.colors[0]}, ${s.colors[1]})` }}
-                />
-                <span className="text-xs md:text-sm font-medium text-brandSecondaryText group-hover:text-brightPurple transition-colors">
-                  {s.label}
-                </span>
-              </div>
-            ))}
+            {chips.map((s) => {
+              const selectable = s.trackIndex >= 0;
+              const active = selectable && s.trackIndex === idx;
+              return (
+                <button
+                  key={s.label}
+                  type="button"
+                  disabled={!selectable}
+                  onClick={() => selectable && selectTrack(s.trackIndex)}
+                  className={cn(
+                    "flex flex-col items-center gap-2 group",
+                    selectable ? "cursor-pointer" : "cursor-default"
+                  )}
+                >
+                  <div
+                    className={cn(
+                      "h-14 w-14 md:h-16 md:w-16 rounded-full shadow-card ring-2 transition-transform",
+                      selectable && "group-hover:shadow-glow group-hover:scale-110",
+                      active ? "ring-brightPurple" : "ring-white"
+                    )}
+                    style={{ background: `linear-gradient(135deg, ${s.colors[0]}, ${s.colors[1]})` }}
+                  />
+                  <span
+                    className={cn(
+                      "max-w-[84px] truncate text-xs md:text-sm font-medium transition-colors",
+                      active
+                        ? "text-brightPurple"
+                        : "text-brandSecondaryText group-hover:text-brightPurple"
+                    )}
+                  >
+                    {s.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="mt-9">
-            <Button variant="outline" size="md" rightIcon={<Play className="h-4 w-4 fill-current" />}>
-              Explore All Sounds
+            <Button variant="outline" size="md" rightIcon={<Play className="h-4 w-4 fill-current" />} asChild>
+              <Link href="/dashboard">Explore All Sounds</Link>
             </Button>
           </div>
         </div>
@@ -532,7 +718,56 @@ function AudioSection() {
 }
 
 function StreakSection() {
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const { user, getMoodHistory } = useAuth();
+  const [history, setHistory] = React.useState<MoodRecord[] | null>(null);
+
+  React.useEffect(() => {
+    if (!user) {
+      setHistory(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await getMoodHistory({ limit: 60 });
+        if (!cancelled) setHistory(list);
+      } catch {
+        if (!cancelled) setHistory([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, getMoodHistory]);
+
+  const real = Boolean(user) && history !== null;
+
+  const { streak, days, done } = React.useMemo(() => {
+    if (!real || !history) {
+      return {
+        streak: 14,
+        days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        done: weekStreakData,
+      };
+    }
+    const { streak: currentStreak, week } = computeMoodStreak(history);
+    return {
+      streak: currentStreak,
+      days: week.map((d) => d.label),
+      done: week.map((d) => d.done),
+    };
+  }, [real, history]);
+
+  const streakLabel =
+    real && streak === 0
+      ? "No streak yet"
+      : `${streak} Day${streak === 1 ? "" : "s"} Streak`;
+  const showHotBadge = real ? streak >= 3 : true;
+  const footerText =
+    real && streak === 0
+      ? "Log a check-in today to start your streak."
+      : "Keep going! You're doing amazing.";
+
   return (
     <section className="container py-16 md:py-20">
       <div className="relative overflow-hidden rounded-[2rem] md:rounded-[2.5rem] px-6 sm:px-10 py-10 md:py-14 bg-gradient-to-br from-deepPurple via-[#2a1850] to-primaryPurple text-offWhite">
@@ -547,8 +782,16 @@ function StreakSection() {
               Consistency is the key to a better you soul.
             </p>
             <div className="mt-8">
-              <Button variant="outline" size="md" className="border-offWhite/20 text-offWhite hover:bg-offWhite/10" rightIcon={<ArrowRight className="h-4 w-4" />}>
-                Explore My Progress
+              <Button
+                asChild
+                variant="outline"
+                size="md"
+                className="border-offWhite/20 text-offWhite hover:bg-offWhite/10"
+              >
+                <Link href={user ? "/mood-history" : "/signup"}>
+                  Explore My Progress
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
               </Button>
             </div>
           </div>
@@ -556,23 +799,25 @@ function StreakSection() {
           <div className="rounded-[2rem] bg-offWhite/8 backdrop-blur border border-offWhite/10 p-6 md:p-8">
             <div className="flex items-start justify-between gap-4 flex-wrap">
               <div className="flex items-center gap-3">
-                <span className="text-lg font-bold text-offWhite">14 Day Streak</span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-softGold/20 text-softGold px-2.5 py-1 text-xs font-bold">🔥 Hot</span>
+                <span className="text-lg font-bold text-offWhite">{streakLabel}</span>
+                {showHotBadge ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-softGold/20 text-softGold px-2.5 py-1 text-xs font-bold">🔥 Hot</span>
+                ) : null}
               </div>
             </div>
 
             <div className="mt-6 grid grid-cols-7 gap-2 sm:gap-3">
-              {weekStreakData.map((done, i) => (
+              {done.map((isDone, i) => (
                 <div key={i} className="flex flex-col items-center gap-2">
                   <div
                     className={cn(
                       "aspect-square w-full rounded-2xl transition-colors flex items-center justify-center",
-                      done
+                      isDone
                         ? "bg-gradient-to-br from-softGold to-[#e6c97e] text-deepPurple shadow-soft"
                         : "bg-offWhite/10 text-lavender/50"
                     )}
                   >
-                    {done ? (
+                    {isDone ? (
                       <svg viewBox="0 0 24 24" className="h-4 w-4 sm:h-5 sm:w-5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
@@ -584,7 +829,7 @@ function StreakSection() {
             </div>
 
             <div className="mt-6 flex items-center justify-between flex-wrap gap-3 pt-5 border-t border-offWhite/10">
-              <p className="text-xs md:text-sm text-lavender/85">Keep going! You&apos;re doing amazing.</p>
+              <p className="text-xs md:text-sm text-lavender/85">{footerText}</p>
               <button type="button" aria-label="Save progress" className="h-9 w-9 rounded-full bg-offWhite/10 flex items-center justify-center text-softGold hover:bg-offWhite/15 transition-colors">
                 <Heart className="h-4 w-4 fill-softGold" />
               </button>

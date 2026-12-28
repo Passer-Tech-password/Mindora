@@ -22,6 +22,8 @@ import {
   MapPin,
   ArrowRight,
   TrendingUp,
+  TrendingDown,
+  Minus,
   Plus,
   Heart,
   Upload,
@@ -97,6 +99,61 @@ function fmtNum(n: number) {
   return n.toLocaleString();
 }
 
+/** Percentage-change pill that reflects positive / negative / flat growth. */
+function DeltaPill({ delta }: { delta: number }) {
+  const Icon = delta > 0 ? TrendingUp : delta < 0 ? TrendingDown : Minus;
+  const tone =
+    delta > 0
+      ? "text-emerald-600 bg-emerald-50"
+      : delta < 0
+        ? "text-rose-600 bg-rose-50"
+        : "text-brandText/60 bg-softLavender/70";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 text-xs font-semibold rounded-full px-2 py-0.5 ${tone}`}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      {delta > 0 ? "+" : ""}
+      {delta}%
+    </span>
+  );
+}
+
+/** Round a value up to a clean axis maximum (1, 2, 5 × a power of ten). */
+function niceCeil(value: number): number {
+  const v = Math.max(1, value);
+  if (v <= 10) return Math.ceil(v);
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  const norm = v / mag;
+  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+  return step * mag;
+}
+
+/**
+ * Resolve the real duration of an audio file in seconds by loading its
+ * metadata locally. Used as a fallback when the upload host does not return a
+ * duration (Cloudinary normally does for audio).
+ */
+function readAudioDuration(file: File): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement("audio");
+    el.preload = "metadata";
+    const cleanup = () => URL.revokeObjectURL(url);
+    el.onloadedmetadata = () => {
+      const d = el.duration;
+      cleanup();
+      if (Number.isFinite(d) && d > 0) resolve(d);
+      else reject(new Error("Unable to read audio length."));
+    };
+    el.onerror = () => {
+      cleanup();
+      reject(new Error("Unable to read audio length."));
+    };
+    el.src = url;
+  });
+}
+
 /* ----------------- CHART: user growth line ----------------- */
 function UserGrowthChart({ data }: { data: number[] }) {
   const W = 640;
@@ -109,7 +166,7 @@ function UserGrowthChart({ data }: { data: number[] }) {
       </div>
     );
   }
-  const max = Math.max(...data) * 1.1;
+  const max = niceCeil(Math.max(...data, 0));
   const min = 0;
   const xStep = (W - pad.l - pad.r) / (data.length - 1);
   const points = data.map((v, i) => {
@@ -124,9 +181,22 @@ function UserGrowthChart({ data }: { data: number[] }) {
     path +
     ` L ${points[points.length - 1].x.toFixed(2)} ${H - pad.b} L ${points[0].x.toFixed(2)} ${H - pad.b} Z`;
   const last = points[points.length - 1];
-  const yTicks = [0, 2000, 4000, 6000, 8000];
-  const xLabels = ["Aug 1", "Aug 5", "Aug 10", "Aug 15", "Aug 20", "Aug 25", "Aug 30"];
-  const xTickEvery = Math.floor(data.length / 6);
+  const yTicks = Array.from(
+    new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * max)))
+  );
+  const monthDay = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+  const today = new Date();
+  const labelCount = Math.min(7, data.length);
+  const xLabels = Array.from({ length: labelCount }, (_, i) => {
+    const idx =
+      labelCount > 1 ? Math.round((i * (data.length - 1)) / (labelCount - 1)) : 0;
+    const d = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() - (data.length - 1 - idx)
+    );
+    return { idx, text: monthDay.format(d) };
+  });
   return (
     <div className="w-full overflow-x-auto">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[220px] min-w-[520px]">
@@ -146,17 +216,17 @@ function UserGrowthChart({ data }: { data: number[] }) {
             <g key={t}>
               <line x1={pad.l} x2={W - pad.r} y1={y} y2={y} stroke="#EFEBFF" strokeDasharray="4 4" />
               <text x={pad.l - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#8F84A8">
-                {t === 0 ? "0" : `${t / 1000}k`}
+                {fmtNum(t)}
               </text>
             </g>
           );
         })}
-        {xLabels.map((lab, i) => {
-          const x = pad.l + i * xTickEvery * xStep;
+        {xLabels.map((lab) => {
+          const x = pad.l + lab.idx * xStep;
           const y = H - 10;
           return (
-            <text key={lab} x={x} y={y} fontSize="11" fill="#8F84A8" textAnchor="middle">
-              {lab}
+            <text key={lab.idx} x={x} y={y} fontSize="11" fill="#8F84A8" textAnchor="middle">
+              {lab.text}
             </text>
           );
         })}
@@ -267,10 +337,7 @@ function StatCard({
       </div>
       <div className="mt-4 text-3xl font-bold text-brandText">{value}</div>
       <div className="mt-2 flex items-center gap-2 text-xs">
-        <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold bg-emerald-50 rounded-full px-2 py-0.5">
-          <TrendingUp className="h-3.5 w-3.5" />
-          {delta}%
-        </span>
+        <DeltaPill delta={delta} />
         <span className="text-brandText/60">{vsLabel}</span>
       </div>
     </div>
@@ -908,7 +975,7 @@ export function AdminClient() {
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <div className="text-base font-bold text-brandText">User Growth</div>
-                <div className="text-xs text-brandText/60">New signups per period</div>
+                <div className="text-xs text-brandText/60">Total members over the last 30 days</div>
               </div>
               <div className="flex items-center bg-softLavender/60 rounded-xl p-1 gap-1" role="tablist" aria-label="User growth date range">
                 {RANGE_TABS.map((t) => {
@@ -1044,10 +1111,7 @@ export function AdminClient() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-sm font-semibold text-brandText truncate">{t.label}</div>
-                        <div className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 bg-emerald-50 rounded-full px-2 py-0.5">
-                          <TrendingUp className="h-3 w-3" />
-                          {t.growth}%
-                        </div>
+                        <DeltaPill delta={t.growth} />
                       </div>
                       <div className="text-xs text-brandText/60 mt-0.5">{fmtNum(t.posts)} posts</div>
                     </div>
@@ -1215,6 +1279,7 @@ export function AdminClient() {
   const [audioTitle, setAudioTitle] = React.useState("");
   const [audioCat, setAudioCat] = React.useState("Sleep");
   const [audioFile, setAudioFile] = React.useState<File | null>(null);
+  const [audioUploading, setAudioUploading] = React.useState(false);
 
   const [chTitle, setChTitle] = React.useState("");
   const [chDays, setChDays] = React.useState(7);
@@ -2678,16 +2743,22 @@ export function AdminClient() {
                   </button>
                 </div>
                 <ul className="space-y-3">
-                  {stats?.recentActivity.map((a) => (
-                    <li key={a.id} className="flex items-start gap-3">
-                      <ActivityIconTone icon={a.icon} tone={a.tone} />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold text-brandText truncate">{a.title}</div>
-                        <div className="text-xs text-brandText/60 truncate">{a.detail}</div>
-                        <div className="text-[11px] text-brandText/40 mt-0.5">{a.time}</div>
-                      </div>
-                    </li>
-                  )) ??
+                  {stats ? (
+                    stats.recentActivity.length > 0 ? (
+                      stats.recentActivity.map((a) => (
+                        <li key={a.id} className="flex items-start gap-3">
+                          <ActivityIconTone icon={a.icon} tone={a.tone} />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-brandText truncate">{a.title}</div>
+                            <div className="text-xs text-brandText/60 truncate">{a.detail}</div>
+                            <div className="text-[11px] text-brandText/40 mt-0.5">{a.time}</div>
+                          </div>
+                        </li>
+                      ))
+                    ) : (
+                      <li className="text-sm text-brandText/50">No recent activity yet.</li>
+                    )
+                  ) : (
                     Array.from({ length: 4 }).map((_, i) => (
                       <li key={i} className="flex items-start gap-3">
                         <div className="h-9 w-9 rounded-xl bg-softLavender animate-pulse" />
@@ -2696,7 +2767,8 @@ export function AdminClient() {
                           <div className="h-2.5 w-1/2 bg-softLavender/70 rounded animate-pulse" />
                         </div>
                       </li>
-                    ))}
+                    ))
+                  )}
                 </ul>
               </div>
             </aside>
@@ -2751,22 +2823,50 @@ export function AdminClient() {
         </form>
       </Modal>
 
-      <Modal open={audioModal} onClose={() => setAudioModal(false)} title="Upload Audio">
+      <Modal open={audioModal} onClose={() => (audioUploading ? null : setAudioModal(false))} title="Upload Audio">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            const sizeKb = audioFile ? Math.round(audioFile.size / 1024) : 4200;
-            await uploadAudio({
-              title: audioTitle || audioFile?.name || "Untitled",
-              category: audioCat,
-              sizeKb,
-              fileName: audioFile?.name,
-            });
-            setAudioTitle("");
-            setAudioFile(null);
-            setAudioModal(false);
-            await fetchStats();
-            setConfirmToast("Audio uploaded successfully.");
+            if (audioUploading) return;
+            if (!audioFile) {
+              setConfirmToast("Please choose an audio file to upload.");
+              return;
+            }
+            setAudioUploading(true);
+            try {
+              const form = new FormData();
+              form.append("file", audioFile);
+              form.append("folder", "mindora/audio");
+              const res = await fetch("/api/cloudinary/upload", { method: "POST", body: form });
+              const json: { url?: string; duration?: number; error?: string } = await res
+                .json()
+                .catch(() => ({}));
+              if (!res.ok || !json.url) {
+                throw new Error(json.error || "We couldn't upload this audio file.");
+              }
+              const durationSec =
+                typeof json.duration === "number" && json.duration > 0
+                  ? Math.round(json.duration)
+                  : Math.round(await readAudioDuration(audioFile).catch(() => 240));
+              await uploadAudio({
+                title: audioTitle || audioFile.name.replace(/\.[^.]+$/, "") || "Untitled",
+                category: audioCat,
+                sizeKb: Math.round(audioFile.size / 1024),
+                audioUrl: json.url,
+                durationSec,
+              });
+              setAudioTitle("");
+              setAudioFile(null);
+              setAudioModal(false);
+              await fetchStats();
+              setConfirmToast("Audio uploaded successfully.");
+            } catch (err) {
+              setConfirmToast(
+                err instanceof Error ? err.message : "We couldn't upload this audio file."
+              );
+            } finally {
+              setAudioUploading(false);
+            }
           }}
           className="space-y-4"
         >
@@ -2775,6 +2875,7 @@ export function AdminClient() {
             <select
               value={audioCat}
               onChange={(e) => setAudioCat(e.target.value)}
+              disabled={audioUploading}
               className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
             >
               {["Sleep", "Nature", "Guided", "Breathing", "Ambient", "Piano"].map((c) => (
@@ -2787,13 +2888,14 @@ export function AdminClient() {
             <input
               value={audioTitle}
               onChange={(e) => setAudioTitle(e.target.value)}
+              disabled={audioUploading}
               placeholder="Rain Sounds · Deep Relaxation"
               className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
             />
           </div>
           <div>
             <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Audio File</label>
-            <label className="cursor-pointer block rounded-2xl border-2 border-dashed border-softLavender bg-softLavender/20 hover:bg-softLavender/40 transition-colors px-4 py-6 text-center">
+            <label className={`block rounded-2xl border-2 border-dashed border-softLavender bg-softLavender/20 transition-colors px-4 py-6 text-center ${audioUploading ? "opacity-60" : "cursor-pointer hover:bg-softLavender/40"}`}>
               <Upload className="h-6 w-6 mx-auto mb-2 text-brightPurple" />
               <div className="text-sm font-semibold text-brandText">
                 {audioFile ? audioFile.name : "Click to select MP3 / WAV / FLAC"}
@@ -2805,6 +2907,7 @@ export function AdminClient() {
                 type="file"
                 accept="audio/*"
                 className="hidden"
+                disabled={audioUploading}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) setAudioFile(f);
@@ -2813,11 +2916,18 @@ export function AdminClient() {
             </label>
           </div>
           <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="outline" className="rounded-xl h-9" onClick={() => setAudioModal(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              className="rounded-xl h-9"
+              onClick={() => setAudioModal(false)}
+              disabled={audioUploading}
+            >
               Cancel
             </Button>
-            <Button type="submit" className="rounded-xl h-9">
-              <Upload className="h-4 w-4 mr-1.5" /> Upload
+            <Button type="submit" className="rounded-xl h-9" disabled={audioUploading}>
+              <Upload className="h-4 w-4 mr-1.5" />
+              {audioUploading ? "Uploading…" : "Upload"}
             </Button>
           </div>
         </form>

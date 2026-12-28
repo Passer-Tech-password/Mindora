@@ -6,7 +6,8 @@ import { useAuth } from "@/components/auth/AuthContext";
 import { DashboardShell } from "@/components/dashboard/DashboardShell";
 import { moods } from "@/constants";
 import type { MoodRecord } from "@/lib/firebase/functions";
-import { History } from "lucide-react";
+import Link from "next/link";
+import { History, Lock, Sparkles } from "lucide-react";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en", {
   dateStyle: "medium",
@@ -56,7 +57,7 @@ function latestRecordForDay(records: MoodRecord[], day: Date): MoodRecord | null
 }
 
 export function MoodHistoryClient() {
-  const { getMoodHistory, saveMoodCheckIn } = useAuth();
+  const { user, getMoodHistory, saveMoodCheckIn } = useAuth();
 
   const [history, setHistory] = React.useState<MoodRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -116,6 +117,79 @@ export function MoodHistoryClient() {
     }
     return days;
   }, []);
+
+  const isPremium = user?.plan === "premium";
+
+  const insights = React.useMemo(() => {
+    const total = history.length;
+    const counts = new Map<string, number>();
+    for (const record of history) {
+      counts.set(record.label, (counts.get(record.label) ?? 0) + 1);
+    }
+    const distribution = moods
+      .map((m) => ({
+        label: m.label,
+        emoji: m.emoji,
+        color: m.color ?? "#B9A5E8",
+        count: counts.get(m.label) ?? 0,
+      }))
+      .filter((d) => d.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .map((d) => ({
+        ...d,
+        percent: total ? Math.round((d.count / total) * 100) : 0,
+      }));
+
+    const daysWithCheckIn = new Set<string>();
+    const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
+    let last7 = 0;
+    let prev7 = 0;
+    const now = Date.now();
+    const week = 7 * 24 * 60 * 60 * 1000;
+    for (const record of history) {
+      const parsed = new Date(record.createdAt);
+      if (Number.isNaN(parsed.getTime())) continue;
+      daysWithCheckIn.add(dayKey(parsed));
+      weekdayCounts[parsed.getDay()] += 1;
+      const diff = now - parsed.getTime();
+      if (diff <= week) last7 += 1;
+      else if (diff <= 2 * week) prev7 += 1;
+    }
+
+    const today = new Date();
+    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    if (!daysWithCheckIn.has(dayKey(cursor))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    let streak = 0;
+    while (daysWithCheckIn.has(dayKey(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    let topWeekday = -1;
+    let topWeekdayCount = 0;
+    weekdayCounts.forEach((count, index) => {
+      if (count > topWeekdayCount) {
+        topWeekdayCount = count;
+        topWeekday = index;
+      }
+    });
+    const weekdayName =
+      topWeekday >= 0
+        ? [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+          ][topWeekday]
+        : null;
+
+    return { distribution, streak, last7, prev7, weekdayName, total };
+  }, [history]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -306,6 +380,158 @@ export function MoodHistoryClient() {
               </div>
             ))}
           </div>
+        </section>
+
+        {/* Advanced insights */}
+        <section className="rounded-3xl bg-white border border-lavender/50 shadow-card p-5 md:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-brandText tracking-tight">
+                Advanced insights
+              </h2>
+              <p className="mt-1 text-sm text-brandSecondaryText">
+                Deeper patterns behind your mood over time.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-softGold/20 text-brandText px-3 py-1 text-[11px] font-semibold uppercase tracking-wide shrink-0">
+              <Sparkles className="h-3.5 w-3.5" />
+              Premium
+            </span>
+          </div>
+
+          {isPremium ? (
+            history.length === 0 ? (
+              <p className="mt-5 text-sm text-brandSecondaryText">
+                Log a few check-ins to unlock trends, streaks and patterns.
+              </p>
+            ) : (
+              <div className="mt-5 space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-2xl bg-softLavender/40 p-4">
+                    <div className="text-[12px] font-medium uppercase tracking-wide text-brandSecondaryText">
+                      Current streak
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-brandText">
+                      {insights.streak}{" "}
+                      <span className="text-sm font-medium text-brandSecondaryText">
+                        {insights.streak === 1 ? "day" : "days"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-softLavender/40 p-4">
+                    <div className="text-[12px] font-medium uppercase tracking-wide text-brandSecondaryText">
+                      This week
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-brandText">
+                      {insights.last7}
+                      <span className="text-sm font-medium text-brandSecondaryText">
+                        {" "}
+                        check-ins
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[12px] text-brandSecondaryText">
+                      {insights.last7 >= insights.prev7
+                        ? "▲"
+                        : "▼"}{" "}
+                      {insights.prev7} last week
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-softLavender/40 p-4">
+                    <div className="text-[12px] font-medium uppercase tracking-wide text-brandSecondaryText">
+                      Most consistent day
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-brandText">
+                      {insights.weekdayName ?? "—"}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-brandText">
+                    Mood distribution
+                  </h3>
+                  <ul className="mt-3 space-y-3">
+                    {insights.distribution.map((item) => (
+                      <li key={item.label} className="flex items-center gap-3">
+                        <span
+                          aria-hidden
+                          className="h-8 w-8 rounded-xl bg-white border border-lavender/50 flex items-center justify-center text-base shrink-0"
+                        >
+                          {item.emoji}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-brandText">
+                              {item.label}
+                            </span>
+                            <span className="text-[12px] text-brandSecondaryText">
+                              {item.count} · {item.percent}%
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-2 w-full rounded-full bg-softLavender/50 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${item.percent}%`,
+                                background: item.color,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="mt-5">
+              <div
+                aria-hidden
+                className="pointer-events-none select-none space-y-3 blur-[6px] opacity-60"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {["Current streak", "This week", "Most consistent day"].map(
+                    (label) => (
+                      <div
+                        key={label}
+                        className="rounded-2xl bg-softLavender/40 p-4"
+                      >
+                        <div className="text-[12px] font-medium uppercase tracking-wide text-brandSecondaryText">
+                          {label}
+                        </div>
+                        <div className="mt-1 text-2xl font-bold text-brandText">
+                          —
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+                {[80, 55, 35].map((width) => (
+                  <div
+                    key={width}
+                    className="h-2 w-full rounded-full bg-softLavender/60"
+                    style={{ maxWidth: `${width}%` }}
+                  />
+                ))}
+              </div>
+
+              <div className="mt-5 rounded-2xl bg-softLavender/40 p-6 text-center">
+                <div className="mx-auto h-12 w-12 rounded-2xl bg-white flex items-center justify-center text-brightPurple mb-3">
+                  <Lock className="h-6 w-6" />
+                </div>
+                <p className="text-sm text-brandSecondaryText leading-relaxed max-w-md mx-auto">
+                  Unlock mood trends, streaks and your most consistent days with
+                  Premium.
+                </p>
+                <div className="mt-4 flex justify-center">
+                  <Link href="/premium">
+                    <Button>Upgrade to Premium</Button>
+                  </Link>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* History list */}

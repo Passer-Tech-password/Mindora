@@ -290,6 +290,14 @@ function toIsoStringOrUndefined(value: unknown): string | undefined {
 
 function normalizeProfile(uid: string, raw: unknown): UserProfileRecord {
   const input = (raw ?? {}) as Partial<UserProfileRecord>;
+  const status =
+    input.subscriptionStatus === "premium" || input.subscriptionStatus === "expired"
+      ? input.subscriptionStatus
+      : "free";
+  const plan =
+    input.subscriptionPlan === "monthly" || input.subscriptionPlan === "yearly"
+      ? input.subscriptionPlan
+      : null;
   return {
     id: uid,
     displayName: typeof input.displayName === "string" ? input.displayName : "",
@@ -300,6 +308,12 @@ function normalizeProfile(uid: string, raw: unknown): UserProfileRecord {
     profileCompleted: coerceBoolean(input.profileCompleted, false),
     createdAt: toIsoStringOrUndefined(input.createdAt),
     updatedAt: toIsoStringOrUndefined(input.updatedAt),
+    subscriptionStatus: status,
+    subscriptionPlan: plan,
+    subscriptionCurrentPeriodEnd: toIsoStringOrUndefined(
+      input.subscriptionCurrentPeriodEnd
+    ),
+    cancelAtPeriodEnd: coerceBoolean(input.cancelAtPeriodEnd, false),
   };
 }
 

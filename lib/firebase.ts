@@ -217,6 +217,19 @@ export async function firebaseSendPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email);
 }
 
+/** Returns the signed-in user's Firebase ID token, or null if signed out. */
+export async function firebaseGetIdToken(): Promise<string | null> {
+  const { auth, configured } = getFirebase();
+  if (!configured || !auth || typeof window === "undefined") return null;
+  const current = auth.currentUser;
+  if (!current) return null;
+  try {
+    return await current.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
 export function isEmailPasswordSignInAvailable(): boolean {
   const { auth, configured } = getFirebase();
   return configured && !!auth && typeof window !== "undefined";

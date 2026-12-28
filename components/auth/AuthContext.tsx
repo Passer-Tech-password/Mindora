@@ -10,6 +10,7 @@ import {
   firebaseSendPasswordReset,
   firebaseUpdateDisplayName,
   firebaseUpdatePhotoURL,
+  firebaseGetIdToken,
   getFirebase,
   isEmailPasswordSignInAvailable,
   subscribeToAuthState,
@@ -49,6 +50,10 @@ export interface MindoraUser {
   avatar?: string;
   role: UserRole;
   plan: "free" | "premium";
+  subscriptionStatus?: "free" | "premium" | "expired";
+  subscriptionPlan?: "monthly" | "yearly" | null;
+  subscriptionCurrentPeriodEnd?: string;
+  cancelAtPeriodEnd?: boolean;
   createdAt: string;
   stats: {
     currentStreak: number;
@@ -83,6 +88,7 @@ export interface AudioItem {
   category: string;
   durationSec: number;
   sizeKb: number;
+  audioUrl?: string | null;
   published: boolean;
   createdAt: string;
 }
@@ -168,6 +174,11 @@ interface AuthContextValue {
   updateProfile: (patch: Partial<MindoraUser>) => void;
   updateDisplayName: (name: string) => Promise<void>;
 
+  // Subscriptions (Stripe)
+  startCheckout: (plan: "monthly" | "yearly") => Promise<void>;
+  openBillingPortal: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
+
   // Account settings
   getSettings: () => Promise<UserSettings>;
   updateSettings: (settings: UserSettings) => Promise<UserSettings>;
@@ -195,9 +206,9 @@ interface AuthContextValue {
   deleteAffirmation: (id: string) => Promise<void>;
   listAffirmations: () => Promise<AffirmationItem[]>;
 
-  uploadAudio: (data: { title: string; category: string; durationSec?: number; sizeKb?: number; fileName?: string }) => Promise<AudioItem>;
+  uploadAudio: (data: { title: string; category: string; durationSec?: number; sizeKb?: number; audioUrl?: string; fileName?: string }) => Promise<AudioItem>;
   deleteAudio: (id: string) => Promise<void>;
-  listAudios: () => Promise<AudioItem[]>;
+  listAudios: (publishedOnly?: boolean) => Promise<AudioItem[]>;
 
   createChallenge: (data: { title: string; days: number }) => Promise<ChallengeItem>;
   listChallenges: () => Promise<ChallengeItem[]>;
@@ -393,6 +404,25 @@ function deriveMindoraUserFromFirebase(input: {
   };
 }
 
+/** Reflect subscription state stored on the Firestore profile onto the user. */
+function applyProfileToUser(
+  u: MindoraUser,
+  profile: UserProfileRecord | null
+): MindoraUser {
+  const status =
+    profile?.subscriptionStatus ??
+    (u.plan === "premium" ? "premium" : "free");
+  const isPremium = status === "premium" || u.role === "admin";
+  return {
+    ...u,
+    plan: isPremium ? "premium" : "free",
+    subscriptionStatus: status,
+    subscriptionPlan: profile?.subscriptionPlan ?? null,
+    subscriptionCurrentPeriodEnd: profile?.subscriptionCurrentPeriodEnd,
+    cancelAtPeriodEnd: profile?.cancelAtPeriodEnd ?? false,
+  };
+}
+
 /* ================================================================= */
 /*                          Provider                                   */
 /* ================================================================= */
@@ -463,7 +493,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const loaded = await fetchUserProfile(uid);
-        if (active) setProfile(loaded);
+        if (active) {
+          setProfile(loaded);
+          setUser((prev) => (prev ? applyProfileToUser(prev, loaded) : prev));
+        }
       } catch {
         if (active) setProfile(null);
       } finally {
@@ -625,6 +658,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, ...patch } : prev));
   }, []);
 
+  const refreshProfile = React.useCallback(async () => {
+    const uid = user?.id;
+    if (!uid) return;
+    try {
+      const loaded = await fetchUserProfile(uid);
+      setProfile(loaded);
+      setUser((prev) => (prev ? applyProfileToUser(prev, loaded) : prev));
+    } catch {
+      /* leave the current profile in place */
+    }
+  }, [user?.id]);
+
+  const startCheckout = React.useCallback(async (plan: "monthly" | "yearly") => {
+    const token = await firebaseGetIdToken();
+    if (!token) {
+      window.location.href = "/login";
+      return;
+    }
+    const res = await fetch("/api/stripe/checkout", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ plan }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok || !json.url) {
+      throw new Error(json.error ?? "Unable to start checkout right now.");
+    }
+    window.location.href = json.url;
+  }, []);
+
+  const openBillingPortal = React.useCallback(async () => {
+    const token = await firebaseGetIdToken();
+    if (!token) {
+      window.location.href = "/login";
+      return;
+    }
+    const res = await fetch("/api/stripe/portal", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const json = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok || !json.url) {
+      throw new Error(json.error ?? "Unable to open billing right now.");
+    }
+    window.location.href = json.url;
+  }, []);
+
   const updateDisplayName = React.useCallback(
     async (name: string) => {
       const trimmed = name.trim();
@@ -767,6 +850,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       category: string;
       durationSec?: number;
       sizeKb?: number;
+      audioUrl?: string;
       fileName?: string;
     }) => {
       const result = await callables.contentUploadAudio({
@@ -774,6 +858,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         category: data.category,
         durationSec: data.durationSec,
         sizeKb: data.sizeKb,
+        audioUrl: data.audioUrl,
       });
       if (result.status === "ok" && result.data) return result.data;
       throw new Error(result.error ?? "Unable to upload this audio right now.");
@@ -787,8 +872,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     throw new Error(result.error ?? "Unable to delete this audio right now.");
   }, []);
 
-  const listAudios = React.useCallback(async () => {
-    const result = await callables.contentListAudios({ limit: 100 });
+  const listAudios = React.useCallback(async (publishedOnly = false) => {
+    const result = await callables.contentListAudios({ limit: 100, publishedOnly });
     if (result.status === "ok" && result.data) return result.data;
     return [];
   }, []);
@@ -850,7 +935,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }): Promise<{ saved: boolean; itemId: string }> => {
       const uid = user?.id;
       if (!uid) throw new Error("Please sign in to save items.");
-      return toggleSavedItemRecord(uid, data);
+      const result = await callables.userToggleSavedItem(data);
+      if (result.status === "ok" && result.data) return result.data;
+      // Keep working if the backend isn't reachable yet; the save limit is
+      // enforced server-side whenever functions are live.
+      if (result.status === "unconfigured" || result.status === "unavailable") {
+        return toggleSavedItemRecord(uid, data);
+      }
+      throw new Error(result.error ?? "Unable to save this item right now.");
     },
     [user?.id]
   );
@@ -941,6 +1033,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     logout,
     updateProfile,
     updateDisplayName,
+    startCheckout,
+    openBillingPortal,
+    refreshProfile,
     getSettings,
     updateSettings,
     deleteAccount,

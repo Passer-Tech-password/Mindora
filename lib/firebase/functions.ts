@@ -130,6 +130,16 @@ export interface SavedItemRecord {
   createdAt: string;
 }
 
+export interface CommunityComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  content: string;
+  createdAt: string;
+  likesCount: number;
+}
+
 export type AdminUserList = Omit<MindoraUser, "stats">[];
 
 export const callables = {
@@ -172,6 +182,7 @@ export const callables = {
       category: string;
       durationSec?: number;
       sizeKb?: number;
+      audioUrl?: string;
       storagePath?: string;
     }
   ) =>
@@ -181,6 +192,7 @@ export const callables = {
         category: string;
         durationSec?: number;
         sizeKb?: number;
+        audioUrl?: string;
         storagePath?: string;
       },
       AudioItem
@@ -248,8 +260,13 @@ export const callables = {
   ) =>
     callFunction<
       {postId: string; content: string; isAnonymous?: boolean},
-      {id: string; content: string; createdAt: string; likesCount: number}
+      CommunityComment
     >("communityAddComment", input),
+  communityListComments: (input: {postId: string; limit?: number}) =>
+    callFunction<{postId: string; limit?: number}, CommunityComment[]>(
+      "communityListComments",
+      input
+    ),
   communityCreateReport: (
     input: {
       targetType: "post" | "comment" | "user";
@@ -383,6 +400,10 @@ export interface UserProfileRecord {
   profileCompleted: boolean;
   createdAt?: string;
   updatedAt?: string;
+  subscriptionStatus?: "free" | "premium" | "expired";
+  subscriptionPlan?: "monthly" | "yearly" | null;
+  subscriptionCurrentPeriodEnd?: string;
+  cancelAtPeriodEnd?: boolean;
 }
 
 export interface BlogPostRecord {

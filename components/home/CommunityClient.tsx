@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { communityCategories } from "@/constants";
 import { useAuth } from "@/components/auth/AuthContext";
-import { callables, type CallableResult } from "@/lib/firebase/functions";
+import { callables, type CallableResult, type CommunityComment } from "@/lib/firebase/functions";
 import { cn } from "@/lib/utils";
 import {
   ArrowRight,
@@ -27,6 +27,7 @@ import {
   MessageCircle,
   RefreshCw,
   Lock,
+  Flag,
 } from "lucide-react";
 
 type CommunityPost = {
@@ -57,6 +58,14 @@ const sortTabs: { id: SortId; label: string }[] = [
   { id: "recent", label: "Recent" },
   { id: "top", label: "Top" },
 ];
+
+const REPORT_REASONS = [
+  "Harassment or bullying",
+  "Hate speech or discrimination",
+  "Spam or misleading",
+  "Self-harm concern",
+  "Something else",
+] as const;
 
 function getCommunityIcon(name: string) {
   const map: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -183,6 +192,25 @@ export function CommunityClient() {
   const [challenges, setChallenges] = React.useState<Challenge[]>([]);
   const [challengesLoading, setChallengesLoading] = React.useState(true);
   const [challengesError, setChallengesError] = React.useState<string | null>(null);
+
+  const [expandedPosts, setExpandedPosts] = React.useState<Set<string>>(new Set());
+  const [commentsByPost, setCommentsByPost] = React.useState<
+    Record<string, CommunityComment[]>
+  >({});
+  const [commentsLoading, setCommentsLoading] = React.useState<Set<string>>(
+    new Set()
+  );
+  const [commentDrafts, setCommentDrafts] = React.useState<
+    Record<string, string>
+  >({});
+  const [commentAnon, setCommentAnon] = React.useState<Record<string, boolean>>(
+    {}
+  );
+  const [commentPending, setCommentPending] = React.useState<Set<string>>(
+    new Set()
+  );
+  const [reportTarget, setReportTarget] = React.useState<string | null>(null);
+  const [reportedIds, setReportedIds] = React.useState<Set<string>>(new Set());
 
   const loadPosts = React.useCallback(
     async (nextLimit: number, category: string | null, mode: "initial" | "more") => {
@@ -324,6 +352,92 @@ export function CommunityClient() {
       setActionError(communityErrorMessage(res));
     }
     setPosting(false);
+  };
+
+  const loadComments = React.useCallback(async (postId: string) => {
+    setCommentsLoading((prev) => new Set(prev).add(postId));
+    const res = await callables.communityListComments({ postId });
+    if (res.status === "ok" && res.data) {
+      setCommentsByPost((prev) => ({ ...prev, [postId]: res.data ?? [] }));
+    } else {
+      setCommentsByPost((prev) => ({ ...prev, [postId]: [] }));
+      setActionError(communityErrorMessage(res));
+    }
+    setCommentsLoading((prev) => {
+      const next = new Set(prev);
+      next.delete(postId);
+      return next;
+    });
+  }, []);
+
+  const onToggleComments = (post: CommunityPost) => {
+    setExpandedPosts((prev) => {
+      const next = new Set(prev);
+      if (next.has(post.id)) {
+        next.delete(post.id);
+      } else {
+        next.add(post.id);
+        if (!commentsByPost[post.id]) void loadComments(post.id);
+      }
+      return next;
+    });
+  };
+
+  const onSubmitComment = async (
+    event: React.FormEvent<HTMLFormElement>,
+    post: CommunityPost
+  ) => {
+    event.preventDefault();
+    if (commentPending.has(post.id)) return;
+    const content = (commentDrafts[post.id] ?? "").trim();
+    if (content.length < 2) {
+      setActionError("Please write a short reply before posting.");
+      return;
+    }
+    setCommentPending((prev) => new Set(prev).add(post.id));
+    setActionError(null);
+    const res = await callables.communityAddComment({
+      postId: post.id,
+      content,
+      isAnonymous: commentAnon[post.id] ?? true,
+    });
+    if (res.status === "ok" && res.data) {
+      const created = res.data;
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [post.id]: [...(prev[post.id] ?? []), created],
+      }));
+      setCommentDrafts((prev) => ({ ...prev, [post.id]: "" }));
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === post.id ? { ...p, commentsCount: p.commentsCount + 1 } : p
+        )
+      );
+    } else {
+      setActionError(communityErrorMessage(res));
+    }
+    setCommentPending((prev) => {
+      const next = new Set(prev);
+      next.delete(post.id);
+      return next;
+    });
+  };
+
+  const onReportPost = async (post: CommunityPost, reason: string) => {
+    setReportTarget(null);
+    setActionError(null);
+    setNotice(null);
+    const res = await callables.communityCreateReport({
+      targetType: "post",
+      targetId: post.id,
+      reason,
+    });
+    if (res.status === "ok") {
+      setReportedIds((prev) => new Set(prev).add(post.id));
+      setNotice("Thanks — our team will review this post.");
+    } else {
+      setActionError(communityErrorMessage(res));
+    }
   };
 
   const renderFeed = () => {
@@ -499,6 +613,10 @@ export function CommunityClient() {
             {sortedPosts.map((post) => {
               const liked = likedIds.has(post.id);
               const pending = pendingLikes.has(post.id);
+              const expanded = expandedPosts.has(post.id);
+              const comments = commentsByPost[post.id] ?? [];
+              const commentsBusy = commentsLoading.has(post.id);
+              const replyBusy = commentPending.has(post.id);
               return (
                 <article
                   key={post.id}
@@ -524,7 +642,7 @@ export function CommunityClient() {
                       <p className="mt-3 text-sm md:text-base leading-relaxed text-brandText/90 whitespace-pre-wrap break-words">
                         {post.content}
                       </p>
-                      <div className="mt-4 flex items-center gap-4">
+                      <div className="mt-4 flex items-center gap-3">
                         <button
                           type="button"
                           onClick={() => void onToggleLike(post)}
@@ -547,11 +665,177 @@ export function CommunityClient() {
                           />
                           {post.likesCount}
                         </button>
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-brandSecondaryText">
+                        <button
+                          type="button"
+                          onClick={() => onToggleComments(post)}
+                          aria-expanded={expanded}
+                          aria-label={
+                            expanded ? "Hide comments" : "Show comments"
+                          }
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors",
+                            expanded
+                              ? "bg-softLavender text-primaryPurple"
+                              : "text-brandSecondaryText hover:bg-softLavender/70 hover:text-primaryPurple"
+                          )}
+                        >
                           <MessageCircle className="h-4 w-4" aria-hidden />
                           {post.commentsCount}
-                        </span>
+                        </button>
+                        <div className="relative ml-auto">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReportTarget((prev) =>
+                                prev === post.id ? null : post.id
+                              )
+                            }
+                            aria-label="Report this post"
+                            aria-expanded={reportTarget === post.id}
+                            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold text-brandSecondaryText hover:bg-softLavender/70 hover:text-primaryPurple transition-colors"
+                          >
+                            <Flag className="h-4 w-4" aria-hidden />
+                            <span className="sr-only sm:not-sr-only">
+                              Report
+                            </span>
+                          </button>
+                          {reportTarget === post.id ? (
+                            <div className="absolute right-0 z-20 mt-2 w-60 rounded-2xl border border-lavender/50 bg-white p-2 shadow-glow">
+                              {reportedIds.has(post.id) ? (
+                                <p className="px-3 py-2 text-xs text-brandSecondaryText">
+                                  You&apos;ve reported this post. Thank you.
+                                </p>
+                              ) : (
+                                <>
+                                  <p className="px-3 pt-1 pb-2 text-[11px] font-semibold uppercase tracking-wide text-brandSecondaryText">
+                                    Why are you reporting this?
+                                  </p>
+                                  <ul>
+                                    {REPORT_REASONS.map((reason) => (
+                                      <li key={reason}>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void onReportPost(post, reason)
+                                          }
+                                          className="w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-brandText hover:bg-softLavender/60"
+                                        >
+                                          {reason}
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
+
+                      {expanded ? (
+                        <div className="mt-4 rounded-2xl border border-lavender/40 bg-offWhite/70 p-4">
+                          {commentsBusy ? (
+                            <div className="flex items-center gap-2 text-xs text-brandSecondaryText">
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden
+                              />
+                              Loading comments…
+                            </div>
+                          ) : (
+                            <>
+                              {comments.length === 0 ? (
+                                <p className="text-xs text-brandSecondaryText">
+                                  No comments yet. Be the first to reply with
+                                  something kind.
+                                </p>
+                              ) : (
+                                <ul className="space-y-3">
+                                  {comments.map((comment) => (
+                                    <li
+                                      key={comment.id}
+                                      className="flex items-start gap-3"
+                                    >
+                                      <div className="h-8 w-8 shrink-0 rounded-xl bg-gradient-to-br from-brightPurple/25 to-lavender/50 flex items-center justify-center text-[11px] font-bold text-primaryPurple">
+                                        {authorInitial(
+                                          comment.authorName,
+                                          comment.isAnonymous
+                                        )}
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                          <span className="text-xs font-bold text-brandText">
+                                            {comment.isAnonymous
+                                              ? "Anonymous"
+                                              : comment.authorName}
+                                          </span>
+                                          <span className="text-[11px] text-brandSecondaryText">
+                                            {relativeTime(comment.createdAt)}
+                                          </span>
+                                        </div>
+                                        <p className="mt-1 text-sm text-brandText/90 whitespace-pre-wrap break-words">
+                                          {comment.content}
+                                        </p>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              <form
+                                onSubmit={(e) => void onSubmitComment(e, post)}
+                                className="mt-4 space-y-2"
+                              >
+                                <label
+                                  htmlFor={`comment-${post.id}`}
+                                  className="sr-only"
+                                >
+                                  Add a comment
+                                </label>
+                                <textarea
+                                  id={`comment-${post.id}`}
+                                  value={commentDrafts[post.id] ?? ""}
+                                  onChange={(e) =>
+                                    setCommentDrafts((prev) => ({
+                                      ...prev,
+                                      [post.id]: e.target.value,
+                                    }))
+                                  }
+                                  rows={2}
+                                  maxLength={500}
+                                  placeholder="Write a kind reply…"
+                                  className="w-full resize-none rounded-xl border border-lavender/60 bg-white px-3 py-2 text-sm text-brandText placeholder:text-brandSecondaryText/70 focus:border-brightPurple focus:outline-none focus:ring-2 focus:ring-brightPurple/20"
+                                />
+                                <div className="flex items-center justify-between gap-3">
+                                  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-brandSecondaryText">
+                                    <input
+                                      type="checkbox"
+                                      checked={commentAnon[post.id] ?? true}
+                                      onChange={(e) =>
+                                        setCommentAnon((prev) => ({
+                                          ...prev,
+                                          [post.id]: e.target.checked,
+                                        }))
+                                      }
+                                      className="h-3.5 w-3.5 rounded border-lavender text-brightPurple focus:ring-brightPurple/30"
+                                    />
+                                    Post anonymously
+                                  </label>
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    loading={replyBusy}
+                                    disabled={replyBusy}
+                                    className="rounded-xl px-4"
+                                  >
+                                    Reply
+                                  </Button>
+                                </div>
+                              </form>
+                            </>
+                          )}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </article>

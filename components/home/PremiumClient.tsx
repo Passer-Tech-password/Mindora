@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
+import { useAuth } from "@/components/auth/AuthContext";
 import { premiumBenefits } from "@/constants";
 import { faqItems } from "@/data/mockData";
 import {
@@ -117,6 +118,28 @@ function PremiumBenefits() {
 }
 
 function PremiumPricing() {
+  const { user, startCheckout, openBillingPortal } = useAuth();
+  const [pendingPlan, setPendingPlan] = useState<"monthly" | "yearly" | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const isPremium = user?.plan === "premium";
+
+  const choosePlan = async (plan: "monthly" | "yearly") => {
+    setCheckoutError(null);
+    setPendingPlan(plan);
+    try {
+      if (isPremium) {
+        await openBillingPortal();
+      } else {
+        await startCheckout(plan);
+      }
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error ? err.message : "Something went wrong. Please try again."
+      );
+      setPendingPlan(null);
+    }
+  };
+
   const featuresList = [
     "Everything in Premium",
     "Full audio & content",
@@ -300,9 +323,12 @@ function PremiumPricing() {
               <Button
                 variant="primary"
                 size="lg"
+                loading={pendingPlan === "yearly"}
+                disabled={pendingPlan !== null}
+                onClick={() => choosePlan("yearly")}
                 className="w-full bg-gradient-to-r from-brightPurple via-primaryPurple to-brightPurple"
               >
-                Start Free Trial
+                {isPremium ? "Manage Subscription" : "Start Free Trial"}
               </Button>
               <p className="mt-3 text-center text-xs text-lavender/70">
                 Billed annually
@@ -343,9 +369,12 @@ function PremiumPricing() {
               <Button
                 variant="outline"
                 size="lg"
+                loading={pendingPlan === "monthly"}
+                disabled={pendingPlan !== null}
+                onClick={() => choosePlan("monthly")}
                 className="w-full border-lavender/60 text-offWhite hover:bg-offWhite/10"
               >
-                Start Free Trial
+                {isPremium ? "Manage Subscription" : "Start Free Trial"}
               </Button>
               <p className="mt-3 text-center text-xs text-lavender/70">
                 Billed monthly
@@ -353,6 +382,12 @@ function PremiumPricing() {
             </div>
           </div>
         </div>
+
+        {checkoutError && (
+          <p className="relative mt-8 rounded-2xl bg-red-500/15 border border-red-400/30 px-5 py-3 text-center text-sm text-red-100">
+            {checkoutError}
+          </p>
+        )}
       </div>
     </section>
   );
@@ -542,6 +577,20 @@ function PremiumFAQ() {
 }
 
 function FinalCTA() {
+  const { user, startCheckout, openBillingPortal } = useAuth();
+  const [pending, setPending] = useState(false);
+  const isPremium = user?.plan === "premium";
+
+  const handleClick = async () => {
+    setPending(true);
+    try {
+      if (isPremium) await openBillingPortal();
+      else await startCheckout("yearly");
+    } catch {
+      setPending(false);
+    }
+  };
+
   return (
     <section className="container py-16 md:py-20">
       <div className="relative overflow-hidden rounded-[2rem] md:rounded-[2.5rem] bg-gradient-to-br from-primaryPurple via-brightPurple to-[#8b5cf6] text-offWhite px-6 sm:px-10 py-12 md:py-16 shadow-glow">
@@ -629,10 +678,12 @@ function FinalCTA() {
             <Button
               variant="secondary"
               size="lg"
+              loading={pending}
+              onClick={handleClick}
               className="bg-offWhite text-primaryPurple hover:bg-lavender/20 hover:text-offWhite border border-offWhite shadow-soft"
               rightIcon={<ArrowRight className="h-5 w-5" />}
             >
-              Start Free Trial
+              {isPremium ? "Manage Subscription" : "Start Free Trial"}
             </Button>
           </div>
         </div>

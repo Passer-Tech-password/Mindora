@@ -11,7 +11,10 @@
  *   - content/*      : Shared content operations (affirmations, audio, challenges)
  *   - community/*    : Posts, comments, likes, reports
  *   - user/*         : Per-user data (moods, saved, profile, streaks)
- *   - stripe/*       : Placeholder for subscription webhooks (integrate later)
+ *   - entitlement    : Premium checks used by content + user endpoints
+ *
+ * Note: subscription checkout/webhooks are handled by the Next.js app
+ * (app/api/stripe/*) and mirrored onto users/{uid} for these checks.
  *
  * Admin guard: Every admin endpoint checks the caller's email / custom
  * admin claim. For local development the admin whitelist below is used.
@@ -102,6 +105,53 @@ async function requireUser(callable: {
   return callable.auth.uid;
 }
 
+/* ---------------------- Premium entitlement ---------------------- */
+
+/** Free members can stream only the first N tracks; the rest stay locked. */
+const parsedFreeTrackLimit = Number(process.env.FREE_TRACK_LIMIT);
+const FREE_TRACK_LIMIT =
+  Number.isFinite(parsedFreeTrackLimit) && parsedFreeTrackLimit >= 0
+    ? parsedFreeTrackLimit
+    : 2;
+
+/** Free members can save up to this many items; Premium is unlimited. */
+const parsedFreeSaveLimit = Number(process.env.FREE_SAVE_LIMIT);
+const FREE_SAVE_LIMIT =
+  Number.isFinite(parsedFreeSaveLimit) && parsedFreeSaveLimit >= 0
+    ? parsedFreeSaveLimit
+    : 10;
+
+/**
+ * Resolves whether the caller gets premium access. Admins always qualify;
+ * everyone else is checked against their mirrored subscription status on
+ * users/{uid} (written by the Stripe webhook).
+ */
+async function getCallerEntitlement(callable: {
+  auth?: { uid?: string; token?: { email?: string } };
+}): Promise<{ admin: boolean; premium: boolean }> {
+  const uid = callable.auth?.uid;
+  if (!uid) return { admin: false, premium: false };
+  try {
+    const record = await auth.getUser(uid);
+    const email = record.email ?? callable.auth?.token?.email ?? "";
+    const admin =
+      isAdminEmail(email) ||
+      (record.customClaims?.admin as boolean | undefined) === true;
+    if (admin) return { admin: true, premium: true };
+  } catch {
+    /* fall through to the profile check below */
+  }
+  try {
+    const profile = await db.collection(COLLECTIONS.users).doc(uid).get();
+    const status = (
+      profile.data() as { subscriptionStatus?: string } | undefined
+    )?.subscriptionStatus;
+    return { admin: false, premium: status === "premium" };
+  } catch {
+    return { admin: false, premium: false };
+  }
+}
+
 function sanitize<T extends Record<string, unknown>>(data: T): T {
   const clean = {...data};
   for (const k of Object.keys(clean)) {
@@ -146,6 +196,14 @@ interface AdminStatsResponse {
     date: string;
     status: "Pending" | "Reviewed" | "Resolved";
   }[];
+  recentActivity: {
+    id: string;
+    icon: "user" | "post" | "subscription" | "report" | "comment";
+    title: string;
+    detail: string;
+    time: string;
+    tone: "purple" | "blue" | "gold" | "red" | "indigo";
+  }[];
   systemHealth: { name: string; status: string; tone: string }[];
   affirmations: {
     id: string;
@@ -160,6 +218,7 @@ interface AdminStatsResponse {
     category: string;
     durationSec: number;
     sizeKb: number;
+    audioUrl: string | null;
     published: boolean;
     createdAt: string;
   }[];
@@ -188,6 +247,53 @@ const CATEGORY_COLORS: Record<string, string> = {
   Motivation: "#F8B460",
   Gratitude: "#B892F6",
 };
+
+/* Percentage change between the last 7 days and the previous 7 days. */
+function computeWeeklyGrowth(
+  records: Array<Record<string, unknown>>,
+  now: number,
+  day: number
+): number {
+  const last7Start = now - 7 * day;
+  const prev7Start = now - 14 * day;
+  let last = 0;
+  let prev = 0;
+  for (const record of records) {
+    const t = record.createdAt;
+    const ts = t instanceof Timestamp ? t.toMillis() : new Date(String(t)).getTime();
+    if (!Number.isFinite(ts)) continue;
+    if (ts >= last7Start && ts <= now) last += 1;
+    else if (ts >= prev7Start && ts < last7Start) prev += 1;
+  }
+  if (prev === 0) return last > 0 ? 100 : 0;
+  return Math.round(((last - prev) / prev) * 100);
+}
+
+/* Normalise a Firestore date field to epoch millis (NaN when unparseable). */
+function toMillis(value: unknown): number {
+  if (value instanceof Timestamp) return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  if (typeof value === "string") {
+    const t = new Date(value).getTime();
+    return Number.isFinite(t) ? t : NaN;
+  }
+  return NaN;
+}
+
+/* Human-friendly relative time used by the admin activity feed. */
+function relativeTime(ts: number, now: number): string {
+  if (!Number.isFinite(ts)) return "just now";
+  const diff = Math.max(0, now - ts);
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return "just now";
+  if (diff < hour) return `${Math.round(diff / minute)}m ago`;
+  if (diff < day) return `${Math.round(diff / hour)}h ago`;
+  if (diff < 7 * day) return `${Math.round(diff / day)}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
 
 export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsResponse>>(
   async (req) => {
@@ -260,7 +366,14 @@ export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsR
         .map(([label, count]) => ({
           label: String(label),
           posts: Number(count),
-          growth: 0,
+          growth: computeWeeklyGrowth(
+            posts.filter(
+              (p) =>
+                String((p as {category?: string}).category ?? "General") === label
+            ),
+            now,
+            DAY
+          ),
           color: CATEGORY_COLORS[label] ?? "#6D3FE8",
         }));
 
@@ -330,6 +443,7 @@ export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsR
       category: String((a.data() as {category?: string}).category ?? "Ambient"),
       durationSec: Number((a.data() as {durationSec?: number}).durationSec ?? 240),
       sizeKb: Number((a.data() as {sizeKb?: number}).sizeKb ?? 4200),
+      audioUrl: ((a.data() as {audioUrl?: string}).audioUrl) ?? null,
       published: Boolean((a.data() as {published?: boolean}).published ?? true),
       createdAt:
         (a.data() as {createdAt?: Timestamp}).createdAt instanceof Timestamp
@@ -351,10 +465,19 @@ export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsR
     }));
 
     /* Subscription metrics computed from the subscriptions collection */
-    const subs = subSnap.docs.map((d) => d.data() as {
-      plan?: string;
-      status?: string;
-      pricePaid?: number;
+    const subs = subSnap.docs.map((d) => {
+      const data = d.data() as {
+        plan?: string;
+        status?: string;
+        pricePaid?: number;
+        createdAt?: unknown;
+      };
+      return {
+        plan: data.plan,
+        status: data.status,
+        pricePaid: data.pricePaid,
+        createdAt: data.createdAt,
+      };
     });
     const activeSubs = subs.filter((s) => s.status === "active");
     const monthlySubs = activeSubs.filter((s) => s.plan === "monthly").length;
@@ -369,6 +492,106 @@ export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsR
       0
     );
 
+    /* Recent activity feed for the admin notification bell + sidebar card. */
+    type ActivityItem = AdminStatsResponse["recentActivity"][number];
+    const activityEntries: {ts: number; item: ActivityItem}[] = [];
+
+    for (const u of users) {
+      const ts = toMillis((u as {createdAt?: unknown}).createdAt);
+      activityEntries.push({
+        ts,
+        item: {
+          id: `user-${u.id}`,
+          icon: "user",
+          title: "New member joined",
+          detail: `${String(
+            (u as {fullName?: string}).fullName ??
+              (u as {email?: string}).email ??
+              "A new member"
+          )} created an account`,
+          time: relativeTime(ts, now),
+          tone: "purple",
+        },
+      });
+    }
+
+    for (const p of posts) {
+      const ts = toMillis((p as {createdAt?: unknown}).createdAt);
+      activityEntries.push({
+        ts,
+        item: {
+          id: `post-${p.id}`,
+          icon: "post",
+          title: "New community post",
+          detail: `${String(
+            (p as {authorName?: string}).authorName ?? "A member"
+          )} shared in ${String((p as {category?: string}).category ?? "General")}`,
+          time: relativeTime(ts, now),
+          tone: "blue",
+        },
+      });
+    }
+
+    for (const c of comments) {
+      const ts = toMillis((c as {createdAt?: unknown}).createdAt);
+      activityEntries.push({
+        ts,
+        item: {
+          id: `comment-${c.id}`,
+          icon: "comment",
+          title: "New comment",
+          detail: `${String(
+            (c as {authorName?: string}).authorName ?? "A member"
+          )} commented on a post`,
+          time: relativeTime(ts, now),
+          tone: "indigo",
+        },
+      });
+    }
+
+    for (const r of reportSnap.docs) {
+      const ts = toMillis((r.data() as {createdAt?: unknown}).createdAt);
+      activityEntries.push({
+        ts,
+        item: {
+          id: `report-${r.id}`,
+          icon: "report",
+          title: "Content reported",
+          detail: String(
+            (r.data() as {reason?: string}).reason ?? "A member submitted a report"
+          ),
+          time: relativeTime(ts, now),
+          tone: "red",
+        },
+      });
+    }
+
+    for (const d of subSnap.docs) {
+      const data = d.data() as {
+        plan?: string;
+        status?: string;
+        createdAt?: unknown;
+      };
+      if (data.status !== "active") continue;
+      const ts = toMillis(data.createdAt);
+      activityEntries.push({
+        ts,
+        item: {
+          id: `sub-${d.id}`,
+          icon: "subscription",
+          title: "New premium subscriber",
+          detail: `Upgraded to the ${String(data.plan ?? "premium")} plan`,
+          time: relativeTime(ts, now),
+          tone: "gold",
+        },
+      });
+    }
+
+    const recentActivity = activityEntries
+      .sort((a, b) => (Number.isFinite(b.ts) ? b.ts : 0) - (Number.isFinite(a.ts) ? a.ts : 0))
+      .slice(0, 8)
+      .map((entry) => entry.item);
+
     logger.info("adminGetStats: fetched dashboard metrics", {
       users: users.length,
       posts: posts.length,
@@ -379,15 +602,16 @@ export const adminGetStats = onCall<Record<string, unknown>, Promise<AdminStatsR
       totalPosts: posts.length,
       totalComments: comments.length,
       premiumSubscribers: subscribers.length,
-      userGrowth: 0,
-      postGrowth: 0,
-      commentGrowth: 0,
-      premiumGrowth: 0,
+      userGrowth: computeWeeklyGrowth(users, now, DAY),
+      postGrowth: computeWeeklyGrowth(posts, now, DAY),
+      commentGrowth: computeWeeklyGrowth(comments, now, DAY),
+      premiumGrowth: computeWeeklyGrowth(subs, now, DAY),
       usersGrowthLast30D: growthCumulative,
       contentDistribution,
       topTopics,
       recentUsers,
       reports,
+      recentActivity,
       systemHealth: [
         {name: "Firebase Connection", status: "Online", tone: "#10B981"},
         {name: "Authentication", status: users.length ? "Active" : "Idle", tone: "#10B981"},
@@ -580,6 +804,7 @@ export const contentUploadAudio = onCall<
     category?: string;
     durationSec?: number;
     sizeKb?: number;
+    audioUrl?: string;
     storagePath?: string;
   },
   Promise<AdminStatsResponse["audios"][number]>
@@ -589,6 +814,13 @@ export const contentUploadAudio = onCall<
   if (!data.title || String(data.title).trim().length < 2) {
     throw new HttpsError("invalid-argument", "Audio title is required.");
   }
+  const audioUrl = data.audioUrl ? String(data.audioUrl) : null;
+  if (!audioUrl) {
+    throw new HttpsError(
+      "invalid-argument",
+      "An uploaded audio file URL is required."
+    );
+  }
   const ref = db.collection(COLLECTIONS.audios).doc();
   const now = FieldValue.serverTimestamp();
   await ref.set({
@@ -596,6 +828,7 @@ export const contentUploadAudio = onCall<
     category: String(data.category ?? "Ambient"),
     durationSec: Number(data.durationSec ?? 240),
     sizeKb: Number(data.sizeKb ?? 4200),
+    audioUrl,
     storagePath: data.storagePath ? String(data.storagePath) : null,
     published: true,
     createdAt: now,
@@ -607,6 +840,7 @@ export const contentUploadAudio = onCall<
     category: String(data.category ?? "Ambient"),
     durationSec: Number(data.durationSec ?? 240),
     sizeKb: Number(data.sizeKb ?? 4200),
+    audioUrl,
     published: true,
     createdAt: new Date().toISOString(),
   };
@@ -625,26 +859,35 @@ export const contentListAudios = onCall<
   {category?: string; limit?: number; publishedOnly?: boolean},
   Promise<AdminStatsResponse["audios"]>
 >(async (req) => {
+  const {admin, premium} = await getCallerEntitlement(req);
   const {category, limit = 100, publishedOnly = false} = req.data ?? {};
   let q = db
     .collection(COLLECTIONS.audios)
     .orderBy("createdAt", "desc")
     .limit(Math.min(Number(limit), 500));
-  if (publishedOnly) q = q.where("published", "==", true);
+  // Only admins may ever see unpublished tracks.
+  if (publishedOnly || !admin) q = q.where("published", "==", true);
   if (category) q = q.where("category", "==", String(category));
   const snap = await q.get();
-  return snap.docs.map((d) => ({
-    id: d.id,
-    title: String(d.data().title ?? "Untitled"),
-    category: String(d.data().category ?? "Ambient"),
-    durationSec: Number(d.data().durationSec ?? 240),
-    sizeKb: Number(d.data().sizeKb ?? 4200),
-    published: Boolean(d.data().published ?? true),
-    createdAt:
-      d.data().createdAt instanceof Timestamp
-        ? d.data().createdAt.toDate().toISOString()
-        : new Date().toISOString(),
-  }));
+  return snap.docs.map((d, index) => {
+    const raw = d.data() as {audioUrl?: string};
+    // Free callers only receive playable URLs for the first N tracks;
+    // everything beyond the preview stays locked server-side.
+    const entitled = premium || index < FREE_TRACK_LIMIT;
+    return {
+      id: d.id,
+      title: String(d.data().title ?? "Untitled"),
+      category: String(d.data().category ?? "Ambient"),
+      durationSec: Number(d.data().durationSec ?? 240),
+      sizeKb: Number(d.data().sizeKb ?? 4200),
+      audioUrl: entitled ? raw.audioUrl ?? null : null,
+      published: Boolean(d.data().published ?? true),
+      createdAt:
+        d.data().createdAt instanceof Timestamp
+          ? d.data().createdAt.toDate().toISOString()
+          : new Date().toISOString(),
+    };
+  });
 });
 
 /* ========================= CHALLENGES CRUD ========================= */
@@ -839,15 +1082,34 @@ export const communityToggleLike = onCall<
   });
 });
 
+export interface CommunityCommentRecord {
+  id: string;
+  authorId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  content: string;
+  createdAt: string;
+  likesCount: number;
+}
+
 export const communityAddComment = onCall<
   {postId: string; content: string; isAnonymous?: boolean},
-  Promise<{id: string; content: string; createdAt: string; likesCount: number}>
+  Promise<CommunityCommentRecord>
 >(async (req) => {
   const uid = await requireUser(req);
   const {postId, content, isAnonymous = false} =
     req.data ?? ({} as {postId?: string; content?: string; isAnonymous?: boolean});
   if (!postId || !content || String(content).trim().length < 2) {
     throw new HttpsError("invalid-argument", "postId and content are required.");
+  }
+  const anon = Boolean(isAnonymous);
+  let authorName = "Community Member";
+  if (!anon) {
+    const userSnap = await db.collection(COLLECTIONS.users).doc(uid).get();
+    const profile = userSnap.data() ?? {};
+    authorName = String(profile.fullName ?? profile.displayName ?? "Community Member");
+  } else {
+    authorName = "Anonymous";
   }
   return db.runTransaction(async (tx) => {
     const postRef = db.collection(COLLECTIONS.posts).doc(postId);
@@ -857,7 +1119,8 @@ export const communityAddComment = onCall<
     tx.set(ref, {
       postId,
       authorId: uid,
-      isAnonymous: Boolean(isAnonymous),
+      authorName,
+      isAnonymous: anon,
       content: String(content).trim(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
@@ -869,11 +1132,52 @@ export const communityAddComment = onCall<
     });
     return {
       id: ref.id,
+      authorId: uid,
+      authorName,
+      isAnonymous: anon,
       content: String(content).trim(),
       createdAt: new Date().toISOString(),
       likesCount: 0,
     };
   });
+});
+
+export const communityListComments = onCall<
+  {postId: string; limit?: number},
+  Promise<CommunityCommentRecord[]>
+>(async (req) => {
+  if (!req.auth?.uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const {postId, limit = 100} =
+    req.data ?? ({} as {postId?: string; limit?: number});
+  if (!postId) throw new HttpsError("invalid-argument", "postId required.");
+  const snap = await db
+    .collection(COLLECTIONS.comments)
+    .where("postId", "==", String(postId))
+    .limit(Math.min(Number(limit), 300))
+    .get();
+  return snap.docs
+    .map((d) => {
+      const raw = d.data();
+      return {
+        id: d.id,
+        authorId: String(raw.authorId ?? ""),
+        authorName: Boolean(raw.isAnonymous)
+          ? "Anonymous"
+          : String(raw.authorName ?? "Community Member"),
+        isAnonymous: Boolean(raw.isAnonymous ?? false),
+        content: String(raw.content ?? ""),
+        createdAt:
+          raw.createdAt instanceof Timestamp
+            ? raw.createdAt.toDate().toISOString()
+            : new Date().toISOString(),
+        likesCount: Number(raw.likesCount ?? 0),
+      };
+    })
+    .sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
 });
 
 export const communityCreateReport = onCall<
@@ -995,6 +1299,17 @@ export const userToggleSavedItem = onCall<
   if (!existing.empty) {
     await existing.docs[0].ref.delete();
     return {saved: false, itemId: existing.docs[0].id};
+  }
+  const {premium} = await getCallerEntitlement(req);
+  if (!premium) {
+    const countSnap = await col.where("uid", "==", uid).count().get();
+    if (countSnap.data().count >= FREE_SAVE_LIMIT) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Free plan includes up to ${FREE_SAVE_LIMIT} saved items. ` +
+          "Upgrade to Premium for unlimited saves."
+      );
+    }
   }
   const ref = col.doc();
   await ref.set({
