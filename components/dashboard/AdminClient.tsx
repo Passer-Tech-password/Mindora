@@ -906,12 +906,12 @@ export function AdminClient() {
   const loadAppointments = React.useCallback(async () => {
     setAppointmentsLoading(true);
     setAppointmentsError(null);
-    const result = await callables.adminListAppointments({ limit: 200 });
+    const result = await callables.adminListAppointments();
     if (result.status === "ok") {
       setAppointments(result.data ?? []);
     } else if (result.status === "unconfigured" || result.status === "unavailable") {
       setAppointmentsError(
-        "Appointments aren't reachable right now. Please make sure the backend is deployed."
+        "We couldn't reach the appointments service right now. Please check your connection and try again."
       );
     } else {
       setAppointmentsError(result.error ?? "We couldn't load appointments right now.");

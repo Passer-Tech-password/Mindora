@@ -79,7 +79,7 @@ export function AppointmentsClient() {
       setAppointments(result.data ?? []);
     } else if (result.status === "unconfigured" || result.status === "unavailable") {
       setLoadError(
-        "Appointments aren't reachable right now. Please make sure the backend is deployed."
+        "We couldn't reach the appointments service right now. Please check your connection and try again."
       );
     } else {
       setLoadError(result.error ?? "We couldn't load your appointments.");
@@ -140,7 +140,7 @@ export function AppointmentsClient() {
     }
     if (result.status === "unconfigured" || result.status === "unavailable") {
       setFormError(
-        "Booking isn't available right now. Please make sure the backend is deployed."
+        "Booking isn't available right now. Please check your connection and try again."
       );
       return;
     }

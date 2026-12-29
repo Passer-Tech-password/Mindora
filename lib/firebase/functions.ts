@@ -1,7 +1,7 @@
 "use client";
 
 import {getFirebase} from "@/lib/firebase";
-import {isFirebaseConfigured} from "./config";
+import {isFirebaseConfigured, getFirebaseAuth} from "./config";
 import {
   connectFunctionsEmulator,
   getFunctions,
@@ -108,6 +108,54 @@ export async function callFunction<I extends Record<string, unknown>, O>(
   }
 }
 
+/* --------------------- REST helpers (Next.js API routes) --------------------- */
+
+async function currentIdToken(): Promise<string | null> {
+  try {
+    const auth = getFirebaseAuth();
+    return (await auth?.currentUser?.getIdToken()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Call a same-origin Next.js API route with the caller's Firebase ID token and
+ * normalise the response into the same shape as `callFunction`, so consumers
+ * can treat both uniformly. Used by features that no longer run on Cloud
+ * Functions (e.g. appointments) so the app works on the free Spark plan.
+ */
+export async function apiRequest<T>(
+  path: string,
+  init?: RequestInit
+): Promise<CallableResult<T>> {
+  try {
+    const token = await currentIdToken();
+    const res = await fetch(path, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? {Authorization: `Bearer ${token}`} : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+    const payload = await res.json().catch(() => null);
+    if (res.ok) {
+      return {status: "ok", data: payload as T};
+    }
+    const message =
+      payload && typeof payload === "object" && "error" in payload
+        ? String((payload as {error: unknown}).error)
+        : `Request failed (${res.status}).`;
+    return {status: "error", error: message};
+  } catch (e) {
+    return {
+      status: "unavailable",
+      error: e instanceof Error ? e.message : "Network error.",
+    };
+  }
+}
+
 /* --------------------- Typed wrappers for each function --------------------- */
 
 import type {AdminStats, AffirmationItem, AudioItem, ChallengeItem, CommunityReport, MindoraUser} from "@/components/auth/AuthContext";
@@ -162,35 +210,41 @@ export const callables = {
       {reportId: string; status: CommunityReport["status"]},
       void
     >("adminReviewReport", input),
-  adminListAppointments: (input: {limit?: number} = {}) =>
-    callFunction<{limit?: number}, AppointmentRecord[]>(
-      "adminListAppointments",
-      input
-    ),
+  // Appointments are served by Next.js API routes (no Cloud Functions needed).
+  adminListAppointments: () => apiRequest<AppointmentRecord[]>("/api/admin/appointments"),
   adminReviewAppointment: (input: {
     appointmentId: string;
     action: "approve" | "reject";
     meetingLink?: string;
     note?: string;
   }) =>
-    callFunction<
+    apiRequest<AppointmentRecord>(
+      `/api/admin/appointments/${encodeURIComponent(input.appointmentId)}`,
       {
-        appointmentId: string;
-        action: "approve" | "reject";
-        meetingLink?: string;
-        note?: string;
-      },
-      AppointmentRecord
-    >("adminReviewAppointment", input),
+        method: "POST",
+        body: JSON.stringify({
+          action: input.action,
+          meetingLink: input.meetingLink,
+          note: input.note,
+        }),
+      }
+    ),
   adminPostponeAppointment: (input: {
     appointmentId: string;
     proposedAt: string;
     note?: string;
   }) =>
-    callFunction<
-      {appointmentId: string; proposedAt: string; note?: string},
-      AppointmentRecord
-    >("adminPostponeAppointment", input),
+    apiRequest<AppointmentRecord>(
+      `/api/admin/appointments/${encodeURIComponent(input.appointmentId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          action: "postpone",
+          proposedAt: input.proposedAt,
+          note: input.note,
+        }),
+      }
+    ),
 
   /* Content */
   contentAddAffirmation: (input: {text: string; category: string}) =>
@@ -365,26 +419,25 @@ export const callables = {
       {id: string; text: string; category: string; author: string; date: string}
     >("userGetDailyAffirmation", {}),
 
-  /* Appointments */
+  /* Appointments (Next.js API routes) */
   userCreateAppointment: (input: {
     type: AppointmentType;
     scheduledAt: string;
     location?: string;
     reason?: string;
   }) =>
-    callFunction<
-      {type: AppointmentType; scheduledAt: string; location?: string; reason?: string},
-      AppointmentRecord
-    >("userCreateAppointment", input),
+    apiRequest<AppointmentRecord>("/api/appointments", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   userListAppointments: (input: {limit?: number} = {}) =>
-    callFunction<{limit?: number}, AppointmentRecord[]>(
-      "userListAppointments",
-      input
+    apiRequest<AppointmentRecord[]>(
+      `/api/appointments?limit=${input.limit ?? 100}`
     ),
   userCancelAppointment: (input: {appointmentId: string}) =>
-    callFunction<{appointmentId: string}, {cancelled: boolean}>(
-      "userCancelAppointment",
-      input
+    apiRequest<{cancelled: boolean}>(
+      `/api/appointments/${encodeURIComponent(input.appointmentId)}`,
+      {method: "DELETE"}
     ),
 
   /* Marketing */
