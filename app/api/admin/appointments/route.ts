@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { adminDb } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { Appointment } from "@/lib/models";
 import {
-  APPOINTMENTS,
   appointmentErrorResponse,
   appointmentFromDoc,
   requireAdmin,
@@ -17,8 +17,12 @@ export async function GET(req: Request) {
     const requested = Number(url.searchParams.get("limit"));
     const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 200, 1), 500);
 
-    const snap = await adminDb().collection(APPOINTMENTS).limit(limit).get();
-    const list = snap.docs.map((doc) => appointmentFromDoc(doc.id, doc.data()));
+    await connectToDatabase();
+    const docs = await Appointment.find().limit(limit);
+    const list = docs.map((doc) => {
+      const raw = doc.toJSON() as unknown as Record<string, unknown>;
+      return appointmentFromDoc(String(raw.id ?? ""), raw);
+    });
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return NextResponse.json(list);
   } catch (err) {

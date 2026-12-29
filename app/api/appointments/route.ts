@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb, requireUserId } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { Appointment } from "@/lib/models";
+import { requireUser } from "@/lib/auth/guard";
 import {
-  APPOINTMENTS,
   APPOINTMENT_TYPES,
   appointmentErrorResponse,
   appointmentFromDoc,
   resolveUserName,
   toMillis,
-  type AppointmentRecord,
 } from "@/lib/appointments/server";
 
 export const runtime = "nodejs";
@@ -16,18 +15,17 @@ export const runtime = "nodejs";
 /** List the signed-in user's appointments (newest scheduled first). */
 export async function GET(req: Request) {
   try {
-    const { uid } = await requireUserId(req);
+    const { uid } = await requireUser(req);
     const url = new URL(req.url);
     const requested = Number(url.searchParams.get("limit"));
     const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 50, 1), 100);
 
-    const snap = await adminDb()
-      .collection(APPOINTMENTS)
-      .where("userId", "==", uid)
-      .limit(limit)
-      .get();
-
-    const list = snap.docs.map((doc) => appointmentFromDoc(doc.id, doc.data()));
+    await connectToDatabase();
+    const docs = await Appointment.find({ userId: uid }).limit(limit);
+    const list = docs.map((doc) => {
+      const raw = doc.toJSON() as unknown as Record<string, unknown>;
+      return appointmentFromDoc(String(raw.id ?? ""), raw);
+    });
     list.sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
     return NextResponse.json(list);
   } catch (err) {
@@ -38,7 +36,7 @@ export async function GET(req: Request) {
 /** Book a new physical or virtual appointment for the signed-in user. */
 export async function POST(req: Request) {
   try {
-    const { uid } = await requireUserId(req);
+    const { uid, email } = await requireUser(req);
     const body = (await req.json().catch(() => null)) as
       | { type?: string; scheduledAt?: string; location?: string; reason?: string }
       | null;
@@ -81,52 +79,34 @@ export async function POST(req: Request) {
       );
     }
 
-    const record = await adminAuth().getUser(uid);
-    const email = (record.email ?? "").toLowerCase();
-    if (!email) {
+    const userEmail = (email ?? "").toLowerCase();
+    if (!userEmail) {
       return NextResponse.json(
         { error: "Your account has no email address on file." },
         { status: 400 }
       );
     }
-    const userName = await resolveUserName(uid, email);
+    const userName = await resolveUserName(uid, userEmail);
 
-    const ref = adminDb().collection(APPOINTMENTS).doc();
-    const scheduledIso = new Date(ms).toISOString();
-    await ref.set({
+    await connectToDatabase();
+    const created = await Appointment.create({
       userId: uid,
-      userEmail: email,
+      userEmail,
       userName,
       type,
-      scheduledAt: scheduledIso,
+      scheduledAt: new Date(ms),
       location: type === "physical" ? location : null,
       meetingLink: null,
       reason,
       status: "pending",
       adminNote: null,
       proposedAt: null,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
     });
 
-    const now = new Date().toISOString();
-    const out: AppointmentRecord = {
-      id: ref.id,
-      userId: uid,
-      userEmail: email,
-      userName,
-      type: type as AppointmentRecord["type"],
-      scheduledAt: scheduledIso,
-      location: type === "physical" ? location : null,
-      meetingLink: null,
-      reason,
-      status: "pending",
-      adminNote: null,
-      proposedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    return NextResponse.json(out, { status: 201 });
+    const raw = created.toJSON() as unknown as Record<string, unknown>;
+    return NextResponse.json(appointmentFromDoc(String(raw.id ?? ""), raw), {
+      status: 201,
+    });
   } catch (err) {
     return appointmentErrorResponse(err);
   }

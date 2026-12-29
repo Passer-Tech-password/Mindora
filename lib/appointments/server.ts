@@ -1,16 +1,20 @@
 /**
  * Server-only helpers for appointment booking.
  *
- * Appointments are stored in Firestore and every read/write goes through the
- * Admin SDK (see app/api/appointments/*), so no Cloud Functions are required.
+ * Appointments are stored in MongoDB Atlas and every read/write goes through
+ * Mongoose (see app/api/appointments/*), so no Cloud Functions are required.
  * Email delivery uses the Resend REST API and gracefully logs instead of
  * sending when RESEND_API_KEY is not configured.
  *
  * Never import this module from a client component.
  */
 
-import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb, requireUserId } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/lib/models";
+import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
+
+/** Re-exported so appointment routes can authenticate admins the same way. */
+export { requireAdmin };
 
 export type AppointmentType = "physical" | "virtual";
 export type AppointmentStatus = "pending" | "approved" | "rejected" | "postponed";
@@ -32,7 +36,6 @@ export interface AppointmentRecord {
   updatedAt: string;
 }
 
-export const APPOINTMENTS = "appointments";
 export const APPOINTMENT_TYPES = new Set<string>(["physical", "virtual"]);
 export const APPOINTMENT_STATUSES = new Set<string>([
   "pending",
@@ -40,38 +43,6 @@ export const APPOINTMENT_STATUSES = new Set<string>([
   "rejected",
   "postponed",
 ]);
-
-/* ------------------------------ Admin guard ------------------------------ */
-
-const DEFAULT_ADMIN_EMAILS = [
-  "admin@mindora.app",
-  "super@mindora.app",
-  "mindoraapp698@gmail.com",
-];
-
-function adminEmails(): string[] {
-  const set = new Set(DEFAULT_ADMIN_EMAILS.map((e) => e.toLowerCase()));
-  const env = (process.env.NEXT_PUBLIC_ADMIN_EMAIL ?? "").trim().toLowerCase();
-  if (env) set.add(env);
-  return [...set];
-}
-
-/**
- * Resolve the caller and make sure they are an admin. Throws an Error whose
- * message is used as the HTTP response body by `appointmentErrorResponse`.
- */
-export async function requireAdmin(req: Request): Promise<{ uid: string; email: string }> {
-  const { uid, email } = await requireUserId(req);
-  if (adminEmails().includes(email.toLowerCase())) return { uid, email };
-  // Fall back to a custom `admin` claim for project-specific admins.
-  try {
-    const user = await adminAuth().getUser(uid);
-    if (user.customClaims?.admin === true) return { uid, email };
-  } catch {
-    /* ignore — treated as non-admin below */
-  }
-  throw new Error("permission-denied");
-}
 
 /* ------------------------------ Read helpers ----------------------------- */
 
@@ -137,8 +108,14 @@ export function appointmentFromDoc(
 
 export async function resolveUserName(uid: string, email: string): Promise<string> {
   try {
-    const snap = await adminDb().collection("users").doc(uid).get();
-    const data = snap.data() as Record<string, unknown> | undefined;
+    await connectToDatabase();
+    const data = (await User.findOne({ uid })) as
+      | {
+          firstName?: string;
+          lastName?: string;
+          displayName?: string;
+        }
+      | null;
     if (data) {
       const first = String(data.firstName ?? "").trim();
       const last = String(data.lastName ?? "").trim();
@@ -153,23 +130,19 @@ export async function resolveUserName(uid: string, email: string): Promise<strin
   return email.split("@")[0] ?? "Mindora user";
 }
 
-/** Build a Firestore update that stamps `updatedAt` server-side. */
+/**
+ * Build a Mongoose `$set` payload. `updatedAt` is handled automatically by the
+ * schema's timestamps option, so we only pass the caller-supplied fields.
+ */
 export function touch(extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return { ...extra, updatedAt: FieldValue.serverTimestamp() };
+  return { ...extra };
 }
 
 /* ------------------------------ Error helper ----------------------------- */
 
-const STATUS_BY_ERROR: Record<string, number> = {
-  unauthenticated: 401,
-  "permission-denied": 403,
-  "not-found": 404,
-};
-
+/** Delegates to the shared API error mapper (auth + database errors). */
 export function appointmentErrorResponse(err: unknown) {
-  const message = err instanceof Error ? err.message : "Unexpected error.";
-  const status = STATUS_BY_ERROR[message] ?? 500;
-  return Response.json({ error: message }, { status });
+  return apiErrorResponse(err);
 }
 
 /* --------------------------- Email (Resend API) -------------------------- */

@@ -1,14 +1,15 @@
 /**
- * Applies Stripe subscription state to Firestore. Server-only.
+ * Applies Stripe subscription state to MongoDB Atlas. Server-only.
  *
- * Writes to users/{uid} (so the client can gate premium content) and mirrors
- * each subscription into the subscriptions collection (used by admin metrics).
+ * Writes to the users collection (so the client can gate premium content) and
+ * mirrors each subscription into the subscriptions collection (used by admin
+ * metrics).
  */
 
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import type Stripe from "stripe";
-import { adminDb } from "@/lib/firebase/admin";
-import { SUBSCRIPTIONS_COLLECTION, mapStripeStatus } from "@/lib/stripe/server";
+import { connectToDatabase } from "@/lib/mongodb";
+import { Subscription, User } from "@/lib/models";
+import { mapStripeStatus } from "@/lib/stripe/server";
 
 function inferPlan(subscription: Stripe.Subscription): "monthly" | "yearly" {
   const interval = subscription.items.data[0]?.price?.recurring?.interval;
@@ -31,60 +32,58 @@ function customerIdOf(subscription: Stripe.Subscription): string {
 }
 
 export async function syncSubscription(subscription: Stripe.Subscription): Promise<void> {
-  const db = adminDb();
+  await connectToDatabase();
   const customerId = customerIdOf(subscription);
 
   let uid = subscription.metadata?.uid;
   if (!uid) {
-    const match = await db
-      .collection("users")
-      .where("stripeCustomerId", "==", customerId)
-      .limit(1)
-      .get();
-    if (match.empty) return;
-    uid = match.docs[0].id;
+    const match = (await User.findOne({ stripeCustomerId: customerId }).lean()) as
+      | { uid?: string }
+      | null;
+    if (!match?.uid) return;
+    uid = match.uid;
   }
 
   const status = mapStripeStatus(subscription.status);
-  const plan = (subscription.metadata?.plan as "monthly" | "yearly" | undefined) ?? inferPlan(subscription);
+  const plan =
+    (subscription.metadata?.plan as "monthly" | "yearly" | undefined) ??
+    inferPlan(subscription);
   const periodEnd = periodEndSeconds(subscription);
+  const periodEndDate = periodEnd ? new Date(periodEnd * 1000) : null;
+  // Mindora's admin metrics expect the British spelling for cancellations.
+  const rawStatus =
+    subscription.status === "canceled" ? "cancelled" : subscription.status;
+  const pricePaid = (subscription.items.data[0]?.price?.unit_amount ?? 0) / 100;
 
-  await db
-    .collection("users")
-    .doc(uid)
-    .set(
-      {
+  await User.updateOne(
+    { uid },
+    {
+      $set: {
         stripeCustomerId: customerId,
         stripeSubscriptionId: subscription.id,
         subscriptionStatus: status,
         subscriptionPlan: plan,
-        subscriptionCurrentPeriodEnd: periodEnd
-          ? Timestamp.fromMillis(periodEnd * 1000)
-          : null,
+        subscriptionCurrentPeriodEnd: periodEndDate,
         cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
-        subscriptionUpdatedAt: FieldValue.serverTimestamp(),
       },
-      { merge: true }
-    );
+    },
+    { upsert: true }
+  );
 
-  await db
-    .collection(SUBSCRIPTIONS_COLLECTION)
-    .doc(subscription.id)
-    .set(
-      {
+  await Subscription.updateOne(
+    { stripeSubscriptionId: subscription.id },
+    {
+      $set: {
         userId: uid,
-        customerId,
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: subscription.id,
         plan,
-        status,
-        stripeStatus: subscription.status,
-        priceId: subscription.items.data[0]?.price?.id ?? null,
-        startedAt: subscription.start_date
-          ? Timestamp.fromMillis(subscription.start_date * 1000)
-          : null,
-        expiresAt: periodEnd ? Timestamp.fromMillis(periodEnd * 1000) : null,
+        status: rawStatus,
+        pricePaid,
+        currentPeriodEnd: periodEndDate,
         cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
-        updatedAt: FieldValue.serverTimestamp(),
       },
-      { merge: true }
-    );
+    },
+    { upsert: true }
+  );
 }

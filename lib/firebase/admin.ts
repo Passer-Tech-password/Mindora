@@ -7,7 +7,6 @@
 
 import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
 import { getAuth, type Auth } from "firebase-admin/auth";
-import { getFirestore, type Firestore } from "firebase-admin/firestore";
 
 function getAdminApp(): App {
   const existing = getApps();
@@ -24,10 +23,6 @@ function getAdminApp(): App {
   }
 
   return initializeApp({ credential: cert({ projectId, clientEmail, privateKey }) });
-}
-
-export function adminDb(): Firestore {
-  return getFirestore(getAdminApp());
 }
 
 export function adminAuth(): Auth {

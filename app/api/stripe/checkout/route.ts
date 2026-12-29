@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { adminDb, requireUserId } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/lib/models";
+import { requireUser } from "@/lib/auth/guard";
 import { getPriceId, getStripe } from "@/lib/stripe/server";
 
 export const runtime = "nodejs";
@@ -13,16 +15,15 @@ export async function POST(req: Request) {
     const body = (await req.json().catch(() => ({}))) as { plan?: string };
     const plan = body.plan === "yearly" ? "yearly" : "monthly";
 
-    const { uid, email } = await requireUserId(req);
+    const { uid, email } = await requireUser(req);
     const stripe = getStripe();
     const priceId = getPriceId(plan);
 
-    const db = adminDb();
-    const userRef = db.collection("users").doc(uid);
-    const snap = await userRef.get();
-    let customerId = snap.exists
-      ? (snap.data()?.stripeCustomerId as string | undefined)
-      : undefined;
+    await connectToDatabase();
+    const user = (await User.findOne({ uid }).lean()) as
+      | { stripeCustomerId?: string | null }
+      | null;
+    let customerId = user?.stripeCustomerId ?? undefined;
 
     if (!customerId) {
       const customer = await stripe.customers.create({
@@ -30,7 +31,7 @@ export async function POST(req: Request) {
         metadata: { uid },
       });
       customerId = customer.id;
-      await userRef.set({ stripeCustomerId: customerId }, { merge: true });
+      await User.updateOne({ uid }, { $set: { stripeCustomerId: customerId } });
     }
 
     const origin = req.headers.get("origin") ?? process.env.NEXT_PUBLIC_APP_URL ?? "";

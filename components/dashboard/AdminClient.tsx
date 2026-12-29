@@ -62,9 +62,7 @@ import {
   updateBlogPost,
   type BlogPostAdminRecord,
 } from "@/lib/firebase/content";
-import { getFirebaseFirestore } from "@/lib/firebase/config";
-import { callables, type AppointmentRecord, type CallableResult } from "@/lib/firebase/functions";
-import { collection, getDocs, limit as fsLimit, query } from "firebase/firestore";
+import { apiRequest, callables, type AppointmentRecord, type CallableResult } from "@/lib/firebase/functions";
 import { footerLinks } from "@/constants";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -862,31 +860,11 @@ export function AdminClient() {
     setCommentsLoading(true);
     setCommentsError(null);
     try {
-      const db = getFirebaseFirestore();
-      if (!db) throw new Error("Comments can't be reached right now.");
-      const snap = await getDocs(query(collection(db, "comments"), fsLimit(100)));
-      const rows: AdminCommentRow[] = snap.docs.map((d) => {
-        const raw = d.data() as Record<string, unknown>;
-        let createdAt: string | undefined;
-        const ts = raw.createdAt as { toDate?: () => Date } | string | undefined;
-        if (typeof ts === "string") createdAt = ts;
-        else if (ts && typeof ts.toDate === "function") {
-          try {
-            createdAt = ts.toDate().toISOString();
-          } catch {
-            createdAt = undefined;
-          }
-        }
-        return {
-          id: d.id,
-          postId: typeof raw.postId === "string" ? raw.postId : "",
-          authorId: typeof raw.authorId === "string" ? raw.authorId : "",
-          isAnonymous: raw.isAnonymous === true,
-          content: typeof raw.content === "string" ? raw.content : "",
-          createdAt,
-          likesCount: typeof raw.likesCount === "number" ? raw.likesCount : 0,
-        };
-      });
+      const result = await apiRequest<AdminCommentRow[]>("/api/admin/comments?limit=100");
+      if (result.status !== "ok") {
+        throw new Error(result.error ?? "Comments can't be reached right now.");
+      }
+      const rows: AdminCommentRow[] = result.data ?? [];
       rows.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
       setComments(rows);
     } catch (e) {

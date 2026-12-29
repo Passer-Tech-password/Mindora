@@ -8,8 +8,6 @@
 
 import Stripe from "stripe";
 
-export const SUBSCRIPTIONS_COLLECTION = "subscriptions";
-
 let client: Stripe | null = null;
 
 export function getStripe(): Stripe {

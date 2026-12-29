@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { adminDb, requireUserId } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/lib/models";
+import { requireUser } from "@/lib/auth/guard";
 import { getStripe } from "@/lib/stripe/server";
 
 export const runtime = "nodejs";
@@ -10,14 +12,14 @@ export const runtime = "nodejs";
  */
 export async function POST(req: Request) {
   try {
-    const { uid } = await requireUserId(req);
+    const { uid } = await requireUser(req);
     const stripe = getStripe();
 
-    const db = adminDb();
-    const snap = await db.collection("users").doc(uid).get();
-    const customerId = snap.exists
-      ? (snap.data()?.stripeCustomerId as string | undefined)
-      : undefined;
+    await connectToDatabase();
+    const user = (await User.findOne({ uid }).lean()) as
+      | { stripeCustomerId?: string | null }
+      | null;
+    const customerId = user?.stripeCustomerId ?? undefined;
 
     if (!customerId) {
       return NextResponse.json(

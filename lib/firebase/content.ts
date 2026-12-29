@@ -1,26 +1,13 @@
 "use client";
 
 /**
- * Website content (blog posts) backed directly by Cloud Firestore so the admin
- * dashboard keeps working on the free Spark plan, where Cloud Functions cannot
- * be deployed. Reads/writes are guarded by the Firestore rules in
- * firestore.rules (public read for published posts, admin-only writes).
+ * Website content (blog posts) served by the Next.js admin API routes backed
+ * by MongoDB Atlas. Direct browser→Firestore access was removed because
+ * MongoDB has no client SDK or security-rules equivalent; the Firebase ID
+ * token authorises each admin request instead.
  */
 
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  query,
-  serverTimestamp,
-  Timestamp,
-  updateDoc,
-} from "firebase/firestore";
-import { getFirebaseFirestore } from "./config";
-
-const BLOG_POSTS = "blogPosts";
+import { apiRequest, type CallableResult } from "./functions";
 
 export interface BlogPostAdminRecord {
   id: string;
@@ -45,88 +32,47 @@ export interface BlogPostInput {
   published: boolean;
 }
 
-function requireDb() {
-  const db = getFirebaseFirestore();
-  if (!db) {
-    throw new Error(
-      "Website content can't be reached right now. Please refresh and try again."
-    );
-  }
-  return db;
+const UNREACHABLE =
+  "Website content can't be reached right now. Please refresh and try again.";
+
+function unwrap<T>(result: CallableResult<T>): T {
+  if (result.status === "ok") return result.data as T;
+  throw new Error(result.error ?? UNREACHABLE);
 }
 
-function toIsoOrUndefined(value: unknown): string | undefined {
-  if (!value) return undefined;
-  if (typeof value === "string") return value;
-  if (value instanceof Timestamp) return value.toDate().toISOString();
-  if (typeof value === "object" && value !== null && "toDate" in value) {
-    try {
-      return (value as { toDate: () => Date }).toDate().toISOString();
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function normalizePost(
-  id: string,
-  raw: Record<string, unknown>
-): BlogPostAdminRecord {
-  return {
-    id,
-    title: String(raw.title ?? ""),
-    excerpt: String(raw.excerpt ?? ""),
-    content: String(raw.content ?? ""),
-    category: String(raw.category ?? "Wellness"),
-    author: String(raw.author ?? "Mindora Team"),
-    readMinutes: Number(raw.readMinutes ?? 4),
-    published: raw.published === true,
-    createdAt: toIsoOrUndefined(raw.createdAt),
-    updatedAt: toIsoOrUndefined(raw.updatedAt),
-  };
-}
-
+/** List all blog posts (drafts included). Admin-only. */
 export async function fetchAllBlogPosts(): Promise<BlogPostAdminRecord[]> {
-  const db = requireDb();
-  const snapshot = await getDocs(query(collection(db, BLOG_POSTS)));
-  return snapshot.docs
-    .map((d) => normalizePost(d.id, d.data()))
-    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+  const result = await apiRequest<BlogPostAdminRecord[]>("/api/admin/blog");
+  return unwrap(result) ?? [];
 }
 
+/** Create a blog post. Admin-only. */
 export async function createBlogPost(
   input: BlogPostInput
 ): Promise<BlogPostAdminRecord> {
-  const db = requireDb();
-  const payload = {
-    title: input.title.trim(),
-    excerpt: input.excerpt.trim(),
-    content: input.content.trim(),
-    category: input.category.trim() || "Wellness",
-    author: input.author.trim() || "Mindora Team",
-    readMinutes: input.readMinutes,
-    published: input.published,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  const ref = await addDoc(collection(db, BLOG_POSTS), payload);
-  const now = new Date().toISOString();
-  return normalizePost(ref.id, { ...payload, createdAt: now, updatedAt: now });
+  const result = await apiRequest<BlogPostAdminRecord>("/api/admin/blog", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return unwrap(result);
 }
 
+/** Update a blog post. Admin-only. */
 export async function updateBlogPost(
   id: string,
   patch: Partial<BlogPostInput>
 ): Promise<void> {
-  const db = requireDb();
-  await updateDoc(doc(db, BLOG_POSTS, id), {
-    ...patch,
-    updatedAt: serverTimestamp(),
+  const result = await apiRequest(`/api/admin/blog/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
   });
+  unwrap(result);
 }
 
+/** Delete a blog post. Admin-only. */
 export async function deleteBlogPost(id: string): Promise<void> {
-  const db = requireDb();
-  await deleteDoc(doc(db, BLOG_POSTS, id));
+  const result = await apiRequest(`/api/admin/blog/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  unwrap(result);
 }

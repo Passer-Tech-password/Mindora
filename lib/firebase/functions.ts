@@ -1,17 +1,6 @@
 "use client";
 
-import {getFirebase} from "@/lib/firebase";
-import {isFirebaseConfigured, getFirebaseAuth} from "./config";
-import {
-  connectFunctionsEmulator,
-  getFunctions,
-  httpsCallable,
-  type Functions,
-  type HttpsCallableResult,
-} from "firebase/functions";
-
-let functionsInstance: Functions | null = null;
-let checkedEmulator = false;
+import {getFirebaseAuth} from "./config";
 
 export type CallableStatus = "ok" | "unconfigured" | "unavailable" | "error";
 
@@ -19,93 +8,6 @@ export interface CallableResult<T> {
   status: CallableStatus;
   data?: T;
   error?: string;
-}
-
-export function getFunctionsClient(): Functions | null {
-  if (!isFirebaseConfigured()) return null;
-  const {app} = getFirebase();
-  if (!app) return null;
-  if (!functionsInstance) {
-    try {
-      functionsInstance = getFunctions(app);
-      if (!checkedEmulator) {
-        checkedEmulator = true;
-        const host =
-          process.env.NEXT_PUBLIC_FIREBASE_FUNCTIONS_EMULATOR_HOST ||
-          (
-            globalThis as unknown as {
-              __FIREBASE_FUNCTIONS_EMULATOR_HOST__?: string;
-            }
-          ).__FIREBASE_FUNCTIONS_EMULATOR_HOST__;
-        if (host) {
-          const [h, portStr] = host.split(":");
-          const port = Number(portStr) || 5001;
-          try {
-            connectFunctionsEmulator(functionsInstance, h ?? "localhost", port);
-          } catch {
-            /* emulator already connected on HMR */
-          }
-        }
-      }
-    } catch {
-      functionsInstance = null;
-    }
-  }
-  return functionsInstance;
-}
-
-function isFunctionsDeployedError(e: unknown): boolean {
-  const msg = e instanceof Error ? e.message : String(e ?? "");
-  return (
-    msg.includes("not-found") ||
-    msg.includes("NOT_FOUND") ||
-    msg.includes("timeout") ||
-    msg.includes("deadline-exceeded") ||
-    msg.includes("unavailable") ||
-    msg.includes("internal") ||
-    msg.includes("Failed to fetch") ||
-    msg.includes("network") ||
-    msg.includes("CORS") ||
-    msg.includes("No 'Access-Control-Allow-Origin'")
-  );
-}
-
-export async function callFunction<I extends Record<string, unknown>, O>(
-  name: string,
-  input: I,
-  opts?: {timeoutMs?: number}
-): Promise<CallableResult<O>> {
-  const fns = getFunctionsClient();
-  if (!fns) {
-    return {status: "unconfigured"};
-  }
-  const timeoutMs = opts?.timeoutMs ?? 6000;
-  try {
-    const callable = httpsCallable<I, O>(fns, name);
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), timeoutMs);
-    let result: HttpsCallableResult<O>;
-    try {
-      result = await callable(input);
-    } finally {
-      clearTimeout(t);
-    }
-    return {status: "ok", data: result.data};
-  } catch (e) {
-    if (isFunctionsDeployedError(e)) {
-      return {
-        status: "unavailable",
-        error:
-          e instanceof Error
-            ? e.message
-            : "Functions are not deployed or reachable right now.",
-      };
-    }
-    return {
-      status: "error",
-      error: e instanceof Error ? e.message : "Unknown callable error.",
-    };
-  }
 }
 
 /* --------------------- REST helpers (Next.js API routes) --------------------- */
@@ -191,25 +93,27 @@ export interface CommunityComment {
 export type AdminUserList = Omit<MindoraUser, "stats">[];
 
 export const callables = {
-  /* Admin */
-  adminGetStats: () =>
-    callFunction<Record<string, unknown>, AdminStats>("adminGetStats", {}),
+  /* Admin (Next.js API routes — MongoDB Atlas) */
+  adminGetStats: () => apiRequest<AdminStats>("/api/admin/stats"),
   adminListUsers: (input: {limit?: number}) =>
-    callFunction<{limit?: number}, AdminUserList>("adminListUsers", input),
+    apiRequest<AdminUserList>(`/api/admin/users?limit=${input.limit ?? 100}`),
   adminDeleteUser: (input: {userId: string}) =>
-    callFunction<{userId: string}, void>("adminDeleteUser", input),
+    apiRequest<{deleted: boolean}>(
+      `/api/admin/users/${encodeURIComponent(input.userId)}`,
+      {method: "DELETE"}
+    ),
   adminUpdateUserRole: (input: {userId: string; role: "user" | "admin"}) =>
-    callFunction<{userId: string; role: "user" | "admin"}, void>(
-      "adminUpdateUserRole",
-      input
+    apiRequest<{updated: boolean}>(
+      `/api/admin/users/${encodeURIComponent(input.userId)}`,
+      {method: "PATCH", body: JSON.stringify({role: input.role})}
     ),
   adminReviewReport: (
     input: {reportId: string; status: CommunityReport["status"]}
   ) =>
-    callFunction<
-      {reportId: string; status: CommunityReport["status"]},
-      void
-    >("adminReviewReport", input),
+    apiRequest<{updated: boolean}>(
+      `/api/admin/reports/${encodeURIComponent(input.reportId)}`,
+      {method: "PATCH", body: JSON.stringify({status: input.status})}
+    ),
   // Appointments are served by Next.js API routes (no Cloud Functions needed).
   adminListAppointments: () => apiRequest<AppointmentRecord[]>("/api/admin/appointments"),
   adminReviewAppointment: (input: {
@@ -246,18 +150,21 @@ export const callables = {
       }
     ),
 
-  /* Content */
+  /* Content (Next.js API routes — MongoDB Atlas) */
   contentAddAffirmation: (input: {text: string; category: string}) =>
-    callFunction<{text: string; category: string}, AffirmationItem>(
-      "contentAddAffirmation",
-      input
-    ),
+    apiRequest<AffirmationItem>("/api/content/affirmations", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   contentDeleteAffirmation: (input: {id: string}) =>
-    callFunction<{id: string}, void>("contentDeleteAffirmation", input),
+    apiRequest<{deleted: boolean}>(
+      `/api/content/affirmations/${encodeURIComponent(input.id)}`,
+      {method: "DELETE"}
+    ),
   contentListAffirmations: (input: {category?: string; limit?: number} = {}) =>
-    callFunction<{category?: string; limit?: number}, AffirmationItem[]>(
-      "contentListAffirmations",
-      input
+    apiRequest<AffirmationItem[]>(
+      `/api/content/affirmations?limit=${input.limit ?? 100}` +
+        (input.category ? `&category=${encodeURIComponent(input.category)}` : "")
     ),
   contentUploadAudio: (
     input: {
@@ -269,91 +176,62 @@ export const callables = {
       storagePath?: string;
     }
   ) =>
-    callFunction<
-      {
-        title: string;
-        category: string;
-        durationSec?: number;
-        sizeKb?: number;
-        audioUrl?: string;
-        storagePath?: string;
-      },
-      AudioItem
-    >("contentUploadAudio", input),
+    apiRequest<AudioItem>("/api/content/audios", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   contentDeleteAudio: (input: {id: string}) =>
-    callFunction<{id: string}, void>("contentDeleteAudio", input),
+    apiRequest<{deleted: boolean}>(
+      `/api/content/audios/${encodeURIComponent(input.id)}`,
+      {method: "DELETE"}
+    ),
   contentListAudios: (
     input: {category?: string; limit?: number; publishedOnly?: boolean} = {}
   ) =>
-    callFunction<
-      {category?: string; limit?: number; publishedOnly?: boolean},
-      AudioItem[]
-    >("contentListAudios", input),
+    apiRequest<AudioItem[]>(
+      `/api/content/audios?limit=${input.limit ?? 100}` +
+        (input.category ? `&category=${encodeURIComponent(input.category)}` : "") +
+        (input.publishedOnly ? `&publishedOnly=true` : "")
+    ),
   contentCreateChallenge: (input: {title: string; days: number}) =>
-    callFunction<{title: string; days: number}, ChallengeItem>(
-      "contentCreateChallenge",
-      input
-    ),
+    apiRequest<ChallengeItem>("/api/content/challenges", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   contentListChallenges: () =>
-    callFunction<Record<string, unknown>, ChallengeItem[]>(
-      "contentListChallenges",
-      {}
-    ),
+    apiRequest<ChallengeItem[]>("/api/content/challenges"),
 
-  /* Community */
+  /* Community (Next.js API routes — MongoDB Atlas) */
   communityCreatePost: (
     input: {content: string; category: string; isAnonymous?: boolean}
-  ) =>
-    callFunction<
-      {content: string; category: string; isAnonymous?: boolean},
-      {
-        id: string;
-        authorId: string;
-        authorName: string;
-        isAnonymous: boolean;
-        content: string;
-        category: string;
-        createdAt: string;
-        likesCount: number;
-        commentsCount: number;
-      }
-    >("communityCreatePost", input),
+  ) => apiRequest<CommunityPostDetailRecord>("/api/community/posts", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }),
   communityListPosts: (input: {category?: string; limit?: number} = {}) =>
-    callFunction<
-      {category?: string; limit?: number},
-      {
-        id: string;
-        authorId: string;
-        authorName: string;
-        isAnonymous: boolean;
-        category: string;
-        content: string;
-        createdAt: string;
-        likesCount: number;
-        commentsCount: number;
-      }[]
-    >("communityListPosts", input),
+    apiRequest<CommunityPostDetailRecord[]>(
+      `/api/community/posts?limit=${input.limit ?? 20}` +
+        (input.category ? `&category=${encodeURIComponent(input.category)}` : "")
+    ),
   communityGetPost: (input: {id: string}) =>
-    callFunction<{id: string}, CommunityPostDetailRecord>(
-      "communityGetPost",
-      input
+    apiRequest<CommunityPostDetailRecord>(
+      `/api/community/posts/${encodeURIComponent(input.id)}`
     ),
   communityToggleLike: (input: {postId: string}) =>
-    callFunction<{postId: string}, {liked: boolean; likesCount: number}>(
-      "communityToggleLike",
-      input
+    apiRequest<{liked: boolean; likesCount: number}>(
+      `/api/community/posts/${encodeURIComponent(input.postId)}/like`,
+      {method: "POST"}
     ),
   communityAddComment: (
     input: {postId: string; content: string; isAnonymous?: boolean}
   ) =>
-    callFunction<
-      {postId: string; content: string; isAnonymous?: boolean},
-      CommunityComment
-    >("communityAddComment", input),
+    apiRequest<CommunityComment>(
+      `/api/community/posts/${encodeURIComponent(input.postId)}/comments`,
+      {method: "POST", body: JSON.stringify({content: input.content, isAnonymous: input.isAnonymous})}
+    ),
   communityListComments: (input: {postId: string; limit?: number}) =>
-    callFunction<{postId: string; limit?: number}, CommunityComment[]>(
-      "communityListComments",
-      input
+    apiRequest<CommunityComment[]>(
+      `/api/community/posts/${encodeURIComponent(input.postId)}/comments?limit=${input.limit ?? 100}`
     ),
   communityCreateReport: (
     input: {
@@ -363,27 +241,19 @@ export const callables = {
       details?: string;
     }
   ) =>
-    callFunction<
-      {
-        targetType: "post" | "comment" | "user";
-        targetId: string;
-        reason: string;
-        details?: string;
-      },
-      void
-    >("communityCreateReport", input),
+    apiRequest<{received: boolean}>("/api/community/reports", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
-  /* User-facing */
+  /* User-facing (Next.js API routes — MongoDB Atlas) */
   userSaveMood: (input: {label: string; emoji: string; note?: string}) =>
-    callFunction<{label: string; emoji: string; note?: string}, MoodRecord>(
-      "userSaveMood",
-      input
-    ),
+    apiRequest<MoodRecord>("/api/user/moods", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   userGetMoodHistory: (input: {limit?: number} = {}) =>
-    callFunction<{limit?: number}, MoodRecord[]>(
-      "userGetMoodHistory",
-      input
-    ),
+    apiRequest<MoodRecord[]>(`/api/user/moods?limit=${input.limit ?? 60}`),
   userToggleSavedItem: (
     input: {
       kind: "affirmation" | "audio" | "article";
@@ -393,31 +263,24 @@ export const callables = {
       gradient?: string;
     }
   ) =>
-    callFunction<
-      {
-        kind: "affirmation" | "audio" | "article";
-        refId: string;
-        title: string;
-        category?: string;
-        gradient?: string;
-      },
-      {saved: boolean; itemId: string}
-    >("userToggleSavedItem", input),
+    apiRequest<{saved: boolean; itemId: string}>("/api/user/saved-items", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   userGetSavedItems: (
     input: {
       kind?: "affirmation" | "audio" | "article";
       limit?: number;
     } = {}
   ) =>
-    callFunction<
-      {kind?: "affirmation" | "audio" | "article"; limit?: number},
-      SavedItemRecord[]
-    >("userGetSavedItems", input),
+    apiRequest<SavedItemRecord[]>(
+      `/api/user/saved-items?limit=${input.limit ?? 100}` +
+        (input.kind ? `&kind=${encodeURIComponent(input.kind)}` : "")
+    ),
   userGetDailyAffirmation: () =>
-    callFunction<
-      Record<string, unknown>,
-      {id: string; text: string; category: string; author: string; date: string}
-    >("userGetDailyAffirmation", {}),
+    apiRequest<{id: string; text: string; category: string; author: string; date: string}>(
+      "/api/user/daily-affirmation"
+    ),
 
   /* Appointments (Next.js API routes) */
   userCreateAppointment: (input: {
@@ -440,47 +303,40 @@ export const callables = {
       {method: "DELETE"}
     ),
 
-  /* Marketing */
+  /* Marketing (Next.js API routes — MongoDB Atlas) */
   newsletterSubscribe: (input: {email: string}) =>
-    callFunction<{email: string}, {subscribed: boolean}>(
-      "newsletterSubscribe",
-      input
-    ),
+    apiRequest<{subscribed: boolean}>("/api/newsletter", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   contactSubmit: (input: {
     name: string;
     email: string;
     subject?: string;
     message: string;
   }) =>
-    callFunction<
-      {name: string; email: string; subject?: string; message: string},
-      {received: boolean}
-    >("contactSubmit", input),
+    apiRequest<{received: boolean}>("/api/contact", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
-  /* Public content */
+  /* Public content (Next.js API routes — MongoDB Atlas) */
   blogListPosts: (input: {limit?: number} = {}) =>
-    callFunction<{limit?: number}, BlogPostRecord[]>("blogListPosts", input),
+    apiRequest<BlogPostRecord[]>(`/api/blog?limit=${input.limit ?? 20}`),
   blogGetPost: (input: {id: string}) =>
-    callFunction<{id: string}, BlogPostDetailRecord>("blogGetPost", input),
+    apiRequest<BlogPostDetailRecord>(`/api/blog/${encodeURIComponent(input.id)}`),
   careersListOpenings: () =>
-    callFunction<Record<string, unknown>, JobOpeningRecord[]>(
-      "careersListOpenings",
-      {}
-    ),
+    apiRequest<JobOpeningRecord[]>("/api/careers/openings"),
 
-  /* User settings & account */
-  userGetSettings: () =>
-    callFunction<Record<string, unknown>, UserSettings>("userGetSettings", {}),
+  /* User settings & account (Next.js API routes — MongoDB Atlas) */
+  userGetSettings: () => apiRequest<UserSettings>("/api/user/settings"),
   userUpdateSettings: (input: {settings: UserSettings}) =>
-    callFunction<{settings: UserSettings}, UserSettings>(
-      "userUpdateSettings",
-      input
-    ),
+    apiRequest<UserSettings>("/api/user/settings", {
+      method: "PUT",
+      body: JSON.stringify(input.settings),
+    }),
   userDeleteAccount: () =>
-    callFunction<Record<string, unknown>, {deleted: boolean}>(
-      "userDeleteAccount",
-      {}
-    ),
+    apiRequest<{deleted: boolean}>("/api/user/account", {method: "DELETE"}),
 } as const;
 
 export interface UserSettings {

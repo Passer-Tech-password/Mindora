@@ -4,14 +4,11 @@ import type { FirebaseApp, FirebaseOptions } from "firebase/app";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import type { Auth } from "firebase/auth";
 import { getAuth } from "firebase/auth";
-import type { Firestore } from "firebase/firestore";
-import { getFirestore } from "firebase/firestore";
 import type { FirebaseStorage } from "firebase/storage";
 import { getStorage } from "firebase/storage";
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
-let firestore: Firestore | null = null;
 let storage: FirebaseStorage | null = null;
 let initialized = false;
 
@@ -59,13 +56,11 @@ function ensureInit(): { ok: boolean } {
   try {
     app = getApps().length ? getApp() : initializeApp(config);
     auth = getAuth(app);
-    firestore = getFirestore(app);
     storage = getStorage(app);
     return { ok: true };
   } catch {
     app = null;
     auth = null;
-    firestore = null;
     storage = null;
     return { ok: false };
   }
@@ -79,11 +74,6 @@ export function getFirebaseApp(): FirebaseApp | null {
 export function getFirebaseAuth(): Auth | null {
   ensureInit();
   return auth;
-}
-
-export function getFirebaseFirestore(): Firestore | null {
-  ensureInit();
-  return firestore;
 }
 
 export function getFirebaseStorage(): FirebaseStorage | null {

@@ -1,41 +1,23 @@
 "use client";
 
 /**
- * Per-user data (settings, mood check-ins, saved items) backed directly by
- * Cloud Firestore so the dashboard keeps working on the free Spark plan,
- * where Cloud Functions cannot be deployed.
+ * Per-user data (settings, mood check-ins, saved items, profile) now served by
+ * the Next.js API routes under /api/user/* backed by MongoDB Atlas.
  *
- * Documents are keyed by the owning Firebase Auth uid so the Firestore
- * security rules in firestore.rules can restrict every read and write to
- * the signed-in owner.
+ * MongoDB has no browser SDK or security-rules equivalent, so every direct
+ * browser→Firestore call was replaced by an authenticated API request; the
+ * Firebase ID token identifies the owner server-side. Each function keeps its
+ * original signature so callers (AuthContext, dashboard) are unchanged, and
+ * still throws on failure just like the previous Firestore implementation.
  */
 
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  where,
-  type QueryConstraint,
-} from "firebase/firestore";
-import { getFirebaseFirestore } from "./config";
+import { apiRequest, type CallableResult } from "./functions";
 import type {
   MoodRecord,
   SavedItemRecord,
   UserProfileRecord,
   UserSettings,
 } from "./functions";
-
-const USER_SETTINGS = "userSettings";
-const MOODS = "moods";
-const SAVED_ITEMS = "savedItems";
-const USERS = "users";
 
 const DEFAULT_USER_SETTINGS: UserSettings = {
   timezone: "America/Los_Angeles",
@@ -55,14 +37,13 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   },
 };
 
-function requireDb() {
-  const db = getFirebaseFirestore();
-  if (!db) {
-    throw new Error(
-      "Your account data can't be reached right now. Please refresh and try again."
-    );
-  }
-  return db;
+const UNREACHABLE =
+  "Your account data can't be reached right now. Please refresh and try again.";
+
+/** Unwrap a CallableResult, throwing the server error on failure. */
+function unwrap<T>(result: CallableResult<T>): T {
+  if (result.status === "ok") return result.data as T;
+  throw new Error(result.error ?? UNREACHABLE);
 }
 
 function coerceBoolean(value: unknown, fallback: boolean): boolean {
@@ -129,90 +110,58 @@ function normalizeSettings(raw: unknown): UserSettings {
   };
 }
 
-function toIsoString(value: unknown): string {
-  return value instanceof Timestamp
-    ? value.toDate().toISOString()
-    : new Date().toISOString();
-}
-
-function byNewestFirst(a: { createdAt: string }, b: { createdAt: string }) {
-  return b.createdAt.localeCompare(a.createdAt);
-}
-
 /* ------------------------------- Settings ------------------------------- */
 
-export async function fetchUserSettings(uid: string): Promise<UserSettings> {
-  const db = requireDb();
-  const snapshot = await getDoc(doc(db, USER_SETTINGS, uid));
-  if (!snapshot.exists()) return normalizeSettings(DEFAULT_USER_SETTINGS);
-  return normalizeSettings(snapshot.data());
+export async function fetchUserSettings(_uid: string): Promise<UserSettings> {
+  const result = await apiRequest<UserSettings>("/api/user/settings");
+  return normalizeSettings(unwrap(result));
 }
 
 export async function persistUserSettings(
-  uid: string,
+  _uid: string,
   settings: UserSettings
 ): Promise<UserSettings> {
-  const db = requireDb();
   const next = normalizeSettings(settings);
-  await setDoc(
-    doc(db, USER_SETTINGS, uid),
-    { ...next, updatedAt: serverTimestamp() },
-    { merge: true }
-  );
-  return next;
+  const result = await apiRequest<UserSettings>("/api/user/settings", {
+    method: "PUT",
+    body: JSON.stringify(next),
+  });
+  return normalizeSettings(unwrap(result));
 }
 
 /* --------------------------------- Moods -------------------------------- */
 
 export async function createMoodRecord(
-  uid: string,
+  _uid: string,
   data: { label: string; emoji: string; note?: string }
 ): Promise<MoodRecord> {
-  const db = requireDb();
   if (!data.label || !data.emoji) {
     throw new Error("A mood label and emoji are required.");
   }
-  const ref = await addDoc(collection(db, MOODS), {
-    uid,
-    label: data.label,
-    emoji: data.emoji,
-    note: data.note ?? "",
-    createdAt: serverTimestamp(),
+  const result = await apiRequest<MoodRecord>("/api/user/moods", {
+    method: "POST",
+    body: JSON.stringify(data),
   });
-  return {
-    id: ref.id,
-    label: data.label,
-    emoji: data.emoji,
-    note: data.note,
-    createdAt: new Date().toISOString(),
-  };
+  return unwrap(result);
 }
 
 export async function fetchMoodHistory(
-  uid: string,
+  _uid: string,
   maxRecords = 60
 ): Promise<MoodRecord[]> {
-  const db = requireDb();
-  const snapshot = await getDocs(query(collection(db, MOODS), where("uid", "==", uid)));
-  return snapshot.docs
-    .map((entry) => {
-      const data = entry.data();
-      return {
-        id: entry.id,
-        label: String(data.label ?? ""),
-        emoji: String(data.emoji ?? "😌"),
-        note: data.note ? String(data.note) : undefined,
-        createdAt: toIsoString(data.createdAt),
-      };
-    })
-    .sort(byNewestFirst)
-    .slice(0, Math.min(maxRecords, 365));
+  const limit = Math.min(Math.max(maxRecords, 1), 365);
+  const result = await apiRequest<MoodRecord[]>(`/api/user/moods?limit=${limit}`);
+  const records = unwrap(result) ?? [];
+  return records
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
 }
 
 /* ------------------------------ Saved items ----------------------------- */
 
 export async function toggleSavedItemRecord(
-  uid: string,
+  _uid: string,
   data: {
     kind: "affirmation" | "audio" | "article";
     refId: string;
@@ -221,69 +170,40 @@ export async function toggleSavedItemRecord(
     gradient?: string;
   }
 ): Promise<{ saved: boolean; itemId: string }> {
-  const db = requireDb();
   if (!data.kind || !data.refId || !data.title) {
     throw new Error("A kind, reference and title are required.");
   }
-  const savedItems = collection(db, SAVED_ITEMS);
-  const existing = await getDocs(
-    query(
-      savedItems,
-      where("uid", "==", uid),
-      where("kind", "==", data.kind),
-      where("refId", "==", data.refId)
-    )
+  const result = await apiRequest<{ saved: boolean; itemId: string }>(
+    "/api/user/saved-items",
+    { method: "POST", body: JSON.stringify(data) }
   );
-  if (!existing.empty) {
-    const match = existing.docs[0];
-    await deleteDoc(match.ref);
-    return { saved: false, itemId: match.id };
-  }
-  const created = await addDoc(savedItems, {
-    uid,
-    kind: data.kind,
-    refId: data.refId,
-    title: data.title,
-    category: data.category ?? "",
-    gradient: data.gradient ?? "",
-    createdAt: serverTimestamp(),
-  });
-  return { saved: true, itemId: created.id };
+  return unwrap(result);
 }
 
 export async function fetchSavedItems(
-  uid: string,
+  _uid: string,
   opts?: { kind?: "affirmation" | "audio" | "article"; maxRecords?: number }
 ): Promise<SavedItemRecord[]> {
-  const db = requireDb();
-  const constraints: QueryConstraint[] = [where("uid", "==", uid)];
-  if (opts?.kind) constraints.push(where("kind", "==", opts.kind));
-  const snapshot = await getDocs(query(collection(db, SAVED_ITEMS), ...constraints));
-  return snapshot.docs
-    .map((entry) => {
-      const data = entry.data();
-      return {
-        id: entry.id,
-        kind: data.kind as SavedItemRecord["kind"],
-        refId: String(data.refId ?? ""),
-        title: String(data.title ?? ""),
-        category: data.category ? String(data.category) : undefined,
-        gradient: data.gradient ? String(data.gradient) : undefined,
-        createdAt: toIsoString(data.createdAt),
-      };
-    })
-    .sort(byNewestFirst)
-    .slice(0, Math.min(opts?.maxRecords ?? 100, 500));
+  const limit = Math.min(Math.max(opts?.maxRecords ?? 100, 1), 500);
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (opts?.kind) params.set("kind", opts.kind);
+  const result = await apiRequest<SavedItemRecord[]>(
+    `/api/user/saved-items?${params.toString()}`
+  );
+  const items = unwrap(result) ?? [];
+  return items
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
 }
 
 /* ---------------------------- User profile ------------------------------ */
 /* One document per user in the `users` collection, keyed by the Auth uid.
  * Holds the profile photo (Cloudinary URL), country and state captured by the
- * first-login prompt and editable later from the Profile page. Firestore rules
- * let the owner read/write their own doc and admins read every doc. */
+ * first-login prompt and editable later from the Profile page. The API lets the
+ * owner read/write their own doc and admins read every doc. */
 
 function toIsoStringOrUndefined(value: unknown): string | undefined {
-  if (value instanceof Timestamp) return value.toDate().toISOString();
   if (typeof value === "string" && value) return value;
   return undefined;
 }
@@ -299,7 +219,7 @@ function normalizeProfile(uid: string, raw: unknown): UserProfileRecord {
       ? input.subscriptionPlan
       : null;
   return {
-    id: uid,
+    id: typeof input.id === "string" && input.id ? input.id : uid,
     displayName: typeof input.displayName === "string" ? input.displayName : "",
     email: typeof input.email === "string" ? input.email : "",
     photoURL: typeof input.photoURL === "string" && input.photoURL ? input.photoURL : undefined,
@@ -318,10 +238,10 @@ function normalizeProfile(uid: string, raw: unknown): UserProfileRecord {
 }
 
 export async function fetchUserProfile(uid: string): Promise<UserProfileRecord | null> {
-  const db = requireDb();
-  const snapshot = await getDoc(doc(db, USERS, uid));
-  if (!snapshot.exists()) return null;
-  return normalizeProfile(uid, snapshot.data());
+  const result = await apiRequest<UserProfileRecord | null>("/api/user/profile");
+  if (result.status !== "ok") throw new Error(result.error ?? UNREACHABLE);
+  if (!result.data) return null;
+  return normalizeProfile(uid, result.data);
 }
 
 export async function persistUserProfile(
@@ -334,71 +254,31 @@ export async function persistUserProfile(
     state?: string | null;
   }
 ): Promise<UserProfileRecord> {
-  const db = requireDb();
-  const ref = doc(db, USERS, uid);
-  const existingSnap = await getDoc(ref);
-  const existing = existingSnap.exists()
-    ? normalizeProfile(uid, existingSnap.data())
-    : null;
-
-  const photoURL =
-    patch.photoURL === null
-      ? undefined
-      : patch.photoURL ?? existing?.photoURL;
-  const country =
-    patch.country === null ? undefined : patch.country ?? existing?.country;
-  const state = patch.state === null ? undefined : patch.state ?? existing?.state;
-  const displayName = patch.displayName ?? existing?.displayName ?? "";
-  const email = patch.email ?? existing?.email ?? "";
-
-  const merged: UserProfileRecord = {
-    id: uid,
-    displayName,
-    email,
-    photoURL,
-    country,
-    state,
-    profileCompleted: Boolean(photoURL && country && state),
-  };
-
-  const payload: Record<string, unknown> = {
-    displayName,
-    email,
-    photoURL: photoURL ?? null,
-    country: country ?? null,
-    state: state ?? null,
-    profileCompleted: merged.profileCompleted,
-    updatedAt: serverTimestamp(),
-  };
-  if (!existing) payload.createdAt = serverTimestamp();
-
-  await setDoc(ref, payload, { merge: true });
-  return merged;
+  const result = await apiRequest<UserProfileRecord>("/api/user/profile", {
+    method: "PUT",
+    body: JSON.stringify(patch),
+  });
+  return normalizeProfile(uid, unwrap(result));
 }
 
 export async function fetchAllUserProfiles(
   maxRecords = 500
 ): Promise<UserProfileRecord[]> {
-  const db = requireDb();
-  const snapshot = await getDocs(query(collection(db, USERS)));
-  return snapshot.docs
-    .map((entry) => normalizeProfile(entry.id, entry.data()))
-    .sort((a, b) =>
-      (b.updatedAt ?? b.createdAt ?? "").localeCompare(
-        a.updatedAt ?? a.createdAt ?? ""
-      )
-    )
-    .slice(0, maxRecords);
+  const limit = Math.min(Math.max(maxRecords, 1), 1000);
+  const result = await apiRequest<UserProfileRecord[]>(
+    `/api/admin/profiles?limit=${limit}`
+  );
+  const profiles = unwrap(result) ?? [];
+  return profiles
+    .map((entry) => normalizeProfile(entry.id, entry))
+    .slice(0, limit);
 }
 
 /* ---------------------------- Account deletion --------------------------- */
 
-export async function deleteUserData(uid: string): Promise<void> {
-  const db = requireDb();
-  for (const name of [MOODS, SAVED_ITEMS]) {
-    const snapshot = await getDocs(query(collection(db, name), where("uid", "==", uid)));
-    await Promise.all(snapshot.docs.map((entry) => deleteDoc(entry.ref)));
-  }
-  await deleteDoc(doc(db, USER_SETTINGS, uid)).catch(() => undefined);
-  await deleteDoc(doc(db, USERS, uid)).catch(() => undefined);
+export async function deleteUserData(_uid: string): Promise<void> {
+  const result = await apiRequest<{ deleted: boolean }>("/api/user/account", {
+    method: "DELETE",
+  });
+  if (result.status !== "ok") throw new Error(result.error ?? UNREACHABLE);
 }

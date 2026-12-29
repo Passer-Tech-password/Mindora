@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { adminDb } from "@/lib/firebase/admin";
+import { connectToDatabase } from "@/lib/mongodb";
+import { Appointment } from "@/lib/models";
 import {
-  APPOINTMENTS,
   appointmentEmailHtml,
   appointmentErrorResponse,
   appointmentFromDoc,
@@ -56,12 +56,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       );
     }
 
-    const ref = adminDb().collection(APPOINTMENTS).doc(id);
-    const doc = await ref.get();
-    if (!doc.exists) {
+    await connectToDatabase();
+    const current = (await Appointment.findById(id).lean()) as
+      | Record<string, unknown>
+      | null;
+    if (!current) {
       return NextResponse.json({ error: "Appointment not found." }, { status: 404 });
     }
-    const current = doc.data() as Record<string, unknown>;
     const type: AppointmentType = current.type === "virtual" ? "virtual" : "physical";
     const note = String(body?.note ?? "").trim();
 
@@ -73,13 +74,12 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           { status: 400 }
         );
       }
-      const proposedIso = new Date(ms).toISOString();
       const update = touch({
         status: "postponed" as AppointmentStatus,
-        proposedAt: proposedIso,
+        proposedAt: new Date(ms),
         adminNote: note || null,
       });
-      await ref.update(update);
+      await Appointment.updateOne({ _id: id }, { $set: update });
 
       const record = appointmentFromDoc(id, {
         ...current,
@@ -107,7 +107,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         }),
       });
       if (emailed) {
-        await ref.update({ notifiedAt: new Date().toISOString() }).catch(() => undefined);
+        await Appointment.updateOne(
+          { _id: id },
+          { $set: { notifiedAt: new Date() } }
+        ).catch(() => undefined);
       }
       return NextResponse.json(record);
     }
@@ -127,9 +130,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const status: AppointmentStatus = action === "approve" ? "approved" : "rejected";
     const update = touch({ status, adminNote: note || null });
     if (action === "approve" && finalLink) update.meetingLink = finalLink;
-    await ref.update(update);
+    await Appointment.updateOne({ _id: id }, { $set: update });
 
-    const record = appointmentFromDoc(id, {...current, ...update, updatedAt: new Date()});
+    const record = appointmentFromDoc(id, { ...current, ...update, updatedAt: new Date() });
     const userName = String(current.userName ?? "there");
 
     const rows = [
@@ -173,7 +176,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       html,
     });
     if (emailed) {
-      await ref.update({ notifiedAt: new Date().toISOString() }).catch(() => undefined);
+      await Appointment.updateOne(
+        { _id: id },
+        { $set: { notifiedAt: new Date() } }
+      ).catch(() => undefined);
     }
     return NextResponse.json(record);
   } catch (err) {
