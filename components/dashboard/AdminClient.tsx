@@ -43,6 +43,9 @@ import {
   Eye,
   RefreshCw,
   Copy,
+  CalendarClock,
+  Video,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import {
@@ -60,6 +63,7 @@ import {
   type BlogPostAdminRecord,
 } from "@/lib/firebase/content";
 import { getFirebaseFirestore } from "@/lib/firebase/config";
+import { callables, type AppointmentRecord, type CallableResult } from "@/lib/firebase/functions";
 import { collection, getDocs, limit as fsLimit, query } from "firebase/firestore";
 import { footerLinks } from "@/constants";
 import { useRouter } from "next/navigation";
@@ -68,6 +72,7 @@ import Link from "next/link";
 type ActiveSection =
   | "Dashboard"
   | "Users"
+  | "Appointments"
   | "Posts"
   | "Comments"
   | "Reports"
@@ -81,6 +86,7 @@ type ActiveSection =
 const ADMIN_SIDEBAR: { section: ActiveSection; Icon: typeof Users; sectionLabel: string; group?: "ADMIN PANEL" | "SETTINGS" }[] = [
   { section: "Dashboard", Icon: LayoutDashboard, sectionLabel: "Dashboard", group: "ADMIN PANEL" },
   { section: "Users", Icon: Users, sectionLabel: "Users" },
+  { section: "Appointments", Icon: CalendarClock, sectionLabel: "Appointments" },
   { section: "Posts", Icon: MessageSquareText, sectionLabel: "Community Posts" },
   { section: "Comments", Icon: MessagesSquare, sectionLabel: "Comments" },
   { section: "Reports", Icon: FileBarChart, sectionLabel: "Reports" },
@@ -98,6 +104,33 @@ type RangeTab = (typeof RANGE_TABS)[number];
 function fmtNum(n: number) {
   return n.toLocaleString();
 }
+
+/** Compact date + time used by the appointments table. */
+function fmtDateTime(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+const APPT_STATUS_STYLE: Record<AppointmentRecord["status"], string> = {
+  pending: "bg-amber-50 text-amber-700",
+  approved: "bg-emerald-50 text-emerald-700",
+  postponed: "bg-sky-50 text-sky-700",
+  rejected: "bg-rose-50 text-rose-700",
+};
+
+const APPT_STATUS_LABEL: Record<AppointmentRecord["status"], string> = {
+  pending: "Pending",
+  approved: "Approved",
+  postponed: "Postponed",
+  rejected: "Rejected",
+};
 
 /** Percentage-change pill that reflects positive / negative / flat growth. */
 function DeltaPill({ delta }: { delta: number }) {
@@ -471,6 +504,22 @@ export function AdminClient() {
   /* ---- user role modal draft ---- */
   const [roleDraft, setRoleDraft] = React.useState<"user" | "admin">("user");
 
+  /* ---- appointments (Appointments section) ---- */
+  const [appointments, setAppointments] = React.useState<AppointmentRecord[]>([]);
+  const [appointmentsLoading, setAppointmentsLoading] = React.useState(false);
+  const [appointmentsError, setAppointmentsError] = React.useState<string | null>(null);
+  const [appointmentFilter, setAppointmentFilter] = React.useState<"all" | AppointmentRecord["status"]>("all");
+  const [apptReview, setApptReview] = React.useState<{
+    appointment: AppointmentRecord;
+    mode: "approve" | "reject" | "postpone";
+  } | null>(null);
+  const [apptNote, setApptNote] = React.useState("");
+  const [apptLink, setApptLink] = React.useState("");
+  const [apptDate, setApptDate] = React.useState("");
+  const [apptTime, setApptTime] = React.useState("");
+  const [apptSaving, setApptSaving] = React.useState(false);
+  const [apptActionError, setApptActionError] = React.useState<string | null>(null);
+
   /* ---- admin preferences (Settings section, stored locally) ---- */
   const [adminPrefs, setAdminPrefs] = React.useState({ newReports: true, weeklyDigest: false });
 
@@ -819,6 +868,106 @@ export function AdminClient() {
   React.useEffect(() => {
     if (active === "Comments") void loadComments();
   }, [active, loadComments]);
+
+  /* ---- appointments (Appointments section) ---- */
+  const loadAppointments = React.useCallback(async () => {
+    setAppointmentsLoading(true);
+    setAppointmentsError(null);
+    const result = await callables.adminListAppointments({ limit: 200 });
+    if (result.status === "ok") {
+      setAppointments(result.data ?? []);
+    } else if (result.status === "unconfigured" || result.status === "unavailable") {
+      setAppointmentsError(
+        "Appointments aren't reachable right now. Please make sure the backend is deployed."
+      );
+    } else {
+      setAppointmentsError(result.error ?? "We couldn't load appointments right now.");
+    }
+    setAppointmentsLoading(false);
+  }, []);
+
+  React.useEffect(() => {
+    if (active === "Appointments") void loadAppointments();
+  }, [active, loadAppointments]);
+
+  const filteredAppointments = React.useMemo(() => {
+    if (appointmentFilter === "all") return appointments;
+    return appointments.filter((a) => a.status === appointmentFilter);
+  }, [appointments, appointmentFilter]);
+
+  const appointmentCounts = React.useMemo(
+    () => ({
+      pending: appointments.filter((a) => a.status === "pending").length,
+      approved: appointments.filter((a) => a.status === "approved").length,
+      postponed: appointments.filter((a) => a.status === "postponed").length,
+      rejected: appointments.filter((a) => a.status === "rejected").length,
+    }),
+    [appointments]
+  );
+
+  const openAppointmentAction = (
+    appointment: AppointmentRecord,
+    mode: "approve" | "reject" | "postpone"
+  ) => {
+    setApptReview({ appointment, mode });
+    setApptNote("");
+    setApptLink(appointment.meetingLink ?? "");
+    setApptDate("");
+    setApptTime("");
+    setApptActionError(null);
+  };
+
+  const submitAppointmentAction = async () => {
+    if (!apptReview) return;
+    const { appointment, mode } = apptReview;
+    setApptActionError(null);
+    if (mode === "approve" && appointment.type === "virtual" && !apptLink.trim()) {
+      setApptActionError("Please add a meeting link to approve this virtual appointment.");
+      return;
+    }
+    if (mode === "postpone" && (!apptDate || !apptTime)) {
+      setApptActionError("Please choose the new date and time.");
+      return;
+    }
+    setApptSaving(true);
+    let result: CallableResult<AppointmentRecord>;
+    if (mode === "postpone") {
+      const proposed = new Date(`${apptDate}T${apptTime}`);
+      if (Number.isNaN(proposed.getTime())) {
+        setApptSaving(false);
+        setApptActionError("Please choose a valid new date and time.");
+        return;
+      }
+      result = await callables.adminPostponeAppointment({
+        appointmentId: appointment.id,
+        proposedAt: proposed.toISOString(),
+        note: apptNote.trim() || undefined,
+      });
+    } else {
+      result = await callables.adminReviewAppointment({
+        appointmentId: appointment.id,
+        action: mode,
+        meetingLink:
+          appointment.type === "virtual" ? apptLink.trim() || undefined : undefined,
+        note: apptNote.trim() || undefined,
+      });
+    }
+    setApptSaving(false);
+    if (result.status === "ok" && result.data) {
+      const updated = result.data;
+      setAppointments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setApptReview(null);
+      setConfirmToast(
+        mode === "approve"
+          ? "Appointment approved. The user was emailed."
+          : mode === "reject"
+          ? "Appointment rejected. The user was emailed."
+          : "Appointment postponed. The user was emailed."
+      );
+    } else {
+      setApptActionError(result.error ?? "We couldn't update this appointment.");
+    }
+  };
 
   const filteredCommunityPosts = React.useMemo(() => {
     const q = postQuery.trim().toLowerCase();
@@ -1696,6 +1845,300 @@ export function AdminClient() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+
+              {active === "Appointments" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div>
+                        <div className="text-lg font-bold text-brandText">Appointments</div>
+                        <div className="text-xs text-brandText/60">
+                          Approve, reject or postpone in-person and virtual session requests.
+                          The user is emailed automatically for each decision.
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        className="rounded-xl h-9"
+                        onClick={() => void loadAppointments()}
+                        disabled={appointmentsLoading}
+                      >
+                        <RefreshCw className={`h-4 w-4 mr-1.5 ${appointmentsLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                      {[
+                        { label: "Pending", value: appointmentCounts.pending, tone: "#D9B86C", Icon: CalendarClock },
+                        { label: "Approved", value: appointmentCounts.approved, tone: "#10B981", Icon: CheckCircle2 },
+                        { label: "Postponed", value: appointmentCounts.postponed, tone: "#3B82F6", Icon: RefreshCw },
+                        { label: "Rejected", value: appointmentCounts.rejected, tone: "#F37474", Icon: XCircle },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded-2xl border border-softLavender bg-offWhite p-4">
+                          <div
+                            className="h-9 w-9 rounded-xl flex items-center justify-center mb-2"
+                            style={{ background: s.tone + "22", color: s.tone }}
+                          >
+                            <s.Icon className="h-4 w-4" />
+                          </div>
+                          <div className="text-2xl font-bold text-brandText">{fmtNum(s.value)}</div>
+                          <div className="text-xs font-semibold text-brandText/60">{s.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-offWhite border border-softLavender shadow-soft p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                      <div className="text-base font-bold text-brandText">All Appointments</div>
+                      <div className="flex items-center bg-softLavender/60 rounded-xl p-1 gap-1" role="tablist" aria-label="Filter appointments">
+                        {(["all", "pending", "approved", "postponed", "rejected"] as const).map((f) => (
+                          <button
+                            key={f}
+                            role="tab"
+                            aria-selected={appointmentFilter === f}
+                            onClick={() => setAppointmentFilter(f)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg capitalize transition-colors ${
+                              appointmentFilter === f
+                                ? "bg-offWhite text-brandText shadow-sm"
+                                : "text-brandText/60 hover:text-brandText hover:bg-offWhite/50"
+                            }`}
+                          >
+                            {f === "all" ? "All" : APPT_STATUS_LABEL[f]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {appointmentsError && (
+                      <div className="mb-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <div className="flex-1">{appointmentsError}</div>
+                        <Button size="sm" className="h-8 rounded-xl" onClick={() => void loadAppointments()}>
+                          Retry
+                        </Button>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto -mx-2">
+                      <table className="w-full min-w-[900px] text-left border-separate border-spacing-0">
+                        <thead>
+                          <tr className="text-xs text-brandText/60">
+                            <th className="bg-softLavender/40 first:rounded-l-xl px-4 py-2 font-medium">User</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Type</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Requested</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Details</th>
+                            <th className="bg-softLavender/40 px-4 py-2 font-medium">Status</th>
+                            <th className="bg-softLavender/40 last:rounded-r-xl px-4 py-2 font-medium text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {appointmentsLoading ? (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                Loading appointments…
+                              </td>
+                            </tr>
+                          ) : filteredAppointments.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-8 text-center text-sm text-brandText/50">
+                                No appointments in this view.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredAppointments.map((a, i) => (
+                              <tr key={a.id} className={i === 0 ? "" : "border-t border-softLavender/60"}>
+                                <td className="px-4 py-3">
+                                  <div className="text-sm font-semibold text-brandText">{a.userName || "Mindora user"}</div>
+                                  <div className="text-xs text-brandText/50">{a.userEmail}</div>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full text-xs font-semibold px-2.5 py-1 ${
+                                      a.type === "virtual" ? "bg-lavender/30 text-primaryPurple" : "bg-orange-50 text-orange-600"
+                                    }`}
+                                  >
+                                    {a.type === "virtual" ? <Video className="h-3.5 w-3.5" /> : <MapPin className="h-3.5 w-3.5" />}
+                                    {a.type === "virtual" ? "Virtual" : "In-person"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 whitespace-nowrap">
+                                  {fmtDateTime(a.scheduledAt)}
+                                  {a.status === "postponed" && a.proposedAt && (
+                                    <div className="text-xs text-sky-700">New: {fmtDateTime(a.proposedAt)}</div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-sm text-brandText/70 max-w-[240px]">
+                                  {a.type === "physical" && a.location && (
+                                    <div className="flex items-start gap-1.5">
+                                      <MapPin className="h-3.5 w-3.5 mt-0.5 shrink-0 text-brandText/40" />
+                                      <span className="truncate">{a.location}</span>
+                                    </div>
+                                  )}
+                                  {a.reason && <div className="text-xs text-brandText/50 truncate">{a.reason}</div>}
+                                  {a.adminNote && (
+                                    <div className="text-xs text-brandText/50 truncate">Note: {a.adminNote}</div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center rounded-full text-xs font-semibold px-2.5 py-1 ${APPT_STATUS_STYLE[a.status]}`}
+                                  >
+                                    {APPT_STATUS_LABEL[a.status]}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      className="h-8 px-3 text-xs rounded-xl"
+                                      disabled={a.status === "approved"}
+                                      onClick={() => openAppointmentAction(a, "approve")}
+                                    >
+                                      Approve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 px-3 text-xs rounded-xl"
+                                      onClick={() => openAppointmentAction(a, "postpone")}
+                                    >
+                                      Postpone
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-8 px-3 text-xs rounded-xl text-rose-600 hover:bg-rose-50"
+                                      disabled={a.status === "rejected"}
+                                      onClick={() => openAppointmentAction(a, "reject")}
+                                    >
+                                      Reject
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {apptReview && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                      <button
+                        type="button"
+                        aria-label="Close dialog"
+                        className="absolute inset-0 bg-deepPurple/40 backdrop-blur-sm"
+                        onClick={() => setApptReview(null)}
+                      />
+                      <div className="relative w-full max-w-md rounded-3xl bg-offWhite border border-softLavender shadow-card p-6">
+                        <div className="flex items-start justify-between gap-3 mb-1">
+                          <h2 className="text-lg font-bold text-brandText capitalize">
+                            {apptReview.mode === "approve"
+                              ? "Approve appointment"
+                              : apptReview.mode === "reject"
+                              ? "Reject appointment"
+                              : "Postpone appointment"}
+                          </h2>
+                          <button
+                            type="button"
+                            aria-label="Close"
+                            onClick={() => setApptReview(null)}
+                            className="h-8 w-8 rounded-xl border border-lavender/60 flex items-center justify-center text-brandText/60 hover:text-brandText"
+                          >
+                            <XCircle className="h-4 w-4" />
+                          </button>
+                        </div>
+                        <p className="text-sm text-brandText/60 mb-4">
+                          {apptReview.appointment.userName || "Mindora user"} ·{" "}
+                          {fmtDateTime(apptReview.appointment.scheduledAt)}
+                        </p>
+
+                        {apptReview.mode === "postpone" ? (
+                          <div className="grid grid-cols-2 gap-3 mb-3">
+                            <label className="block">
+                              <span className="mb-1 block text-xs font-semibold text-brandText/70">New date</span>
+                              <input
+                                type="date"
+                                value={apptDate}
+                                onChange={(e) => setApptDate(e.target.value)}
+                                className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm text-brandText outline-none focus:border-primaryPurple/50 focus:ring-2 focus:ring-primaryPurple/20"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-1 block text-xs font-semibold text-brandText/70">New time</span>
+                              <input
+                                type="time"
+                                value={apptTime}
+                                onChange={(e) => setApptTime(e.target.value)}
+                                className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm text-brandText outline-none focus:border-primaryPurple/50 focus:ring-2 focus:ring-primaryPurple/20"
+                              />
+                            </label>
+                          </div>
+                        ) : null}
+
+                        {apptReview.mode === "approve" && apptReview.appointment.type === "virtual" ? (
+                          <label className="block mb-3">
+                            <span className="mb-1 block text-xs font-semibold text-brandText/70">
+                              Meeting link (sent to the user)
+                            </span>
+                            <input
+                              type="url"
+                              value={apptLink}
+                              onChange={(e) => setApptLink(e.target.value)}
+                              placeholder="https://meet.example.com/abc-defg"
+                              className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm text-brandText outline-none placeholder:text-brandText/40 focus:border-primaryPurple/50 focus:ring-2 focus:ring-primaryPurple/20"
+                            />
+                          </label>
+                        ) : null}
+
+                        <label className="block mb-3">
+                          <span className="mb-1 block text-xs font-semibold text-brandText/70">
+                            Note to user <span className="text-brandText/40">(optional)</span>
+                          </span>
+                          <textarea
+                            value={apptNote}
+                            onChange={(e) => setApptNote(e.target.value)}
+                            rows={3}
+                            maxLength={1000}
+                            className="w-full resize-y rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm text-brandText outline-none focus:border-primaryPurple/50 focus:ring-2 focus:ring-primaryPurple/20"
+                          />
+                        </label>
+
+                        {apptActionError && (
+                          <div className="mb-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                            <span>{apptActionError}</span>
+                          </div>
+                        )}
+
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            className="rounded-xl h-10"
+                            onClick={() => setApptReview(null)}
+                            disabled={apptSaving}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            className="rounded-xl h-10"
+                            loading={apptSaving}
+                            onClick={() => void submitAppointmentAction()}
+                          >
+                            {apptReview.mode === "approve"
+                              ? "Approve & email"
+                              : apptReview.mode === "reject"
+                              ? "Reject & email"
+                              : "Postpone & email"}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

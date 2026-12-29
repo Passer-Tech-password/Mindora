@@ -162,6 +162,35 @@ export const callables = {
       {reportId: string; status: CommunityReport["status"]},
       void
     >("adminReviewReport", input),
+  adminListAppointments: (input: {limit?: number} = {}) =>
+    callFunction<{limit?: number}, AppointmentRecord[]>(
+      "adminListAppointments",
+      input
+    ),
+  adminReviewAppointment: (input: {
+    appointmentId: string;
+    action: "approve" | "reject";
+    meetingLink?: string;
+    note?: string;
+  }) =>
+    callFunction<
+      {
+        appointmentId: string;
+        action: "approve" | "reject";
+        meetingLink?: string;
+        note?: string;
+      },
+      AppointmentRecord
+    >("adminReviewAppointment", input),
+  adminPostponeAppointment: (input: {
+    appointmentId: string;
+    proposedAt: string;
+    note?: string;
+  }) =>
+    callFunction<
+      {appointmentId: string; proposedAt: string; note?: string},
+      AppointmentRecord
+    >("adminPostponeAppointment", input),
 
   /* Content */
   contentAddAffirmation: (input: {text: string; category: string}) =>
@@ -331,6 +360,28 @@ export const callables = {
       {id: string; text: string; category: string; author: string; date: string}
     >("userGetDailyAffirmation", {}),
 
+  /* Appointments */
+  userCreateAppointment: (input: {
+    type: AppointmentType;
+    scheduledAt: string;
+    location?: string;
+    reason?: string;
+  }) =>
+    callFunction<
+      {type: AppointmentType; scheduledAt: string; location?: string; reason?: string},
+      AppointmentRecord
+    >("userCreateAppointment", input),
+  userListAppointments: (input: {limit?: number} = {}) =>
+    callFunction<{limit?: number}, AppointmentRecord[]>(
+      "userListAppointments",
+      input
+    ),
+  userCancelAppointment: (input: {appointmentId: string}) =>
+    callFunction<{appointmentId: string}, {cancelled: boolean}>(
+      "userCancelAppointment",
+      input
+    ),
+
   /* Marketing */
   newsletterSubscribe: (input: {email: string}) =>
     callFunction<{email: string}, {subscribed: boolean}>(
@@ -423,4 +474,24 @@ export interface JobOpeningRecord {
   location: string;
   type: string;
   description: string;
+}
+
+export type AppointmentType = "physical" | "virtual";
+export type AppointmentStatus = "pending" | "approved" | "rejected" | "postponed";
+
+export interface AppointmentRecord {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  type: AppointmentType;
+  scheduledAt: string;
+  location: string | null;
+  meetingLink: string | null;
+  reason: string;
+  status: AppointmentStatus;
+  adminNote: string | null;
+  proposedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

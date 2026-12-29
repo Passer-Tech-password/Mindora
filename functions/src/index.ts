@@ -63,6 +63,7 @@ const COLLECTIONS = {
   blogPosts: "blogPosts",
   jobOpenings: "jobOpenings",
   userSettings: "userSettings",
+  appointments: "appointments",
 } as const;
 
 /* -------------------------- Admin whitelist -------------------------- */
@@ -1624,4 +1625,500 @@ export const userDeleteAccount = onCall<
   await db.collection(COLLECTIONS.users).doc(uid).delete().catch(() => undefined);
   await auth.deleteUser(uid);
   return {deleted: true};
+});
+
+/* ============================ APPOINTMENTS ============================ */
+
+type AppointmentType = "physical" | "virtual";
+type AppointmentStatus = "pending" | "approved" | "rejected" | "postponed";
+
+interface AppointmentRecord {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  type: AppointmentType;
+  scheduledAt: string;
+  location: string | null;
+  meetingLink: string | null;
+  reason: string;
+  status: AppointmentStatus;
+  adminNote: string | null;
+  proposedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const APPOINTMENT_TYPES = new Set<string>(["physical", "virtual"]);
+const APPOINTMENT_STATUSES = new Set<string>([
+  "pending",
+  "approved",
+  "rejected",
+  "postponed",
+]);
+
+/* ---------------------- Email delivery (Resend) ---------------------- */
+
+/**
+ * Transactional email is delivered through the Resend REST API using
+ * RESEND_API_KEY. When the key (or a global fetch) is missing — e.g. local
+ * development — the message is logged instead of sent so the booking flow
+ * still succeeds end-to-end.
+ */
+const RESEND_API_KEY = process.env.RESEND_API_KEY;
+const APPOINTMENTS_FROM =
+  process.env.APPOINTMENTS_FROM_EMAIL ?? "Mindora <onboarding@resend.dev>";
+const APP_ORIGIN = (process.env.APP_URL ?? "https://mindora.app").replace(/\/$/, "");
+
+type FetchLike = (
+  input: string,
+  init?: {method?: string; headers?: Record<string, string>; body?: string}
+) => Promise<{ok: boolean; status: number; text: () => Promise<string>}>;
+
+const globalFetch = (globalThis as unknown as {fetch?: FetchLike}).fetch;
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    switch (char) {
+    case "&":
+      return "&amp;";
+    case "<":
+      return "&lt;";
+    case ">":
+      return "&gt;";
+    case '"':
+      return "&quot;";
+    default:
+      return "&#39;";
+    }
+  });
+}
+
+function formatSlot(value: unknown): string {
+  const ms = toMillis(value);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+}
+
+function appointmentEmailHtml(opts: {
+  heading: string;
+  intro: string;
+  rows: {label: string; value: string}[];
+  footnote?: string;
+}): string {
+  const rows = opts.rows
+    .map(
+      (row) => `
+        <tr>
+          <td style="padding:8px 0;color:#766D80;font-size:14px;">${escapeHtml(row.label)}</td>
+          <td style="padding:8px 0;color:#211A2B;font-size:14px;font-weight:600;text-align:right;">${escapeHtml(row.value)}</td>
+        </tr>`
+    )
+    .join("");
+  const footnote = opts.footnote ?
+    `<p style="margin:18px 0 0;color:#766D80;font-size:13px;line-height:1.6;">${opts.footnote}</p>` :
+    "";
+  return `<!doctype html>
+  <html><body style="margin:0;background:#F7F4FD;font-family:Poppins,Segoe UI,Arial,sans-serif;">
+    <div style="max-width:560px;margin:0 auto;padding:32px 20px;">
+      <div style="text-align:center;margin-bottom:20px;">
+        <div style="font-size:22px;font-weight:800;color:#24143D;">Mindora</div>
+        <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#766D80;">Elevate Your Mind Daily</div>
+      </div>
+      <div style="background:#ffffff;border-radius:20px;padding:28px;box-shadow:0 10px 30px rgba(36,20,61,0.06);">
+        <h1 style="margin:0 0 12px;font-size:20px;color:#24143D;">${escapeHtml(opts.heading)}</h1>
+        <p style="margin:0 0 18px;color:#4a4355;font-size:14px;line-height:1.6;">${escapeHtml(opts.intro)}</p>
+        <table style="width:100%;border-top:1px solid #EDE7FA;border-bottom:1px solid #EDE7FA;">${rows}</table>
+        ${footnote}
+        <div style="margin-top:24px;">
+          <a href="${APP_ORIGIN}/appointments" style="display:inline-block;background:#5B3FA8;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 22px;border-radius:14px;">View my appointments</a>
+        </div>
+      </div>
+      <p style="text-align:center;color:#9a92a6;font-size:12px;margin-top:18px;">
+        You received this email because you booked an appointment with Mindora.
+      </p>
+    </div>
+  </body></html>`;
+}
+
+async function sendAppointmentEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+}): Promise<boolean> {
+  const {to, subject, html} = params;
+  if (!to) return false;
+  if (!RESEND_API_KEY || !globalFetch) {
+    logger.info("[appointments] email not sent (Resend not configured)", {to, subject});
+    return false;
+  }
+  try {
+    const res = await globalFetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({from: APPOINTMENTS_FROM, to, subject, html}),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      logger.error("[appointments] Resend send failed", {status: res.status, detail});
+      return false;
+    }
+    return true;
+  } catch (err) {
+    logger.error("[appointments] Resend request errored", err);
+    return false;
+  }
+}
+
+/* ---------------------- Appointment helpers ---------------------- */
+
+function isoOrNull(value: unknown): string | null {
+  const ms = toMillis(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function appointmentFromDoc(
+  id: string,
+  data: Record<string, unknown>
+): AppointmentRecord {
+  const type: AppointmentType = data.type === "virtual" ? "virtual" : "physical";
+  const rawStatus = String(data.status ?? "pending");
+  const status = (
+    APPOINTMENT_STATUSES.has(rawStatus) ? rawStatus : "pending"
+  ) as AppointmentStatus;
+  return {
+    id,
+    userId: String(data.userId ?? ""),
+    userEmail: String(data.userEmail ?? ""),
+    userName: String(data.userName ?? ""),
+    type,
+    scheduledAt: isoOrNull(data.scheduledAt) ?? "",
+    location: typeof data.location === "string" ? data.location : null,
+    meetingLink: typeof data.meetingLink === "string" ? data.meetingLink : null,
+    reason: typeof data.reason === "string" ? data.reason : "",
+    status,
+    adminNote: typeof data.adminNote === "string" ? data.adminNote : null,
+    proposedAt: isoOrNull(data.proposedAt),
+    createdAt: isoOrNull(data.createdAt) ?? new Date().toISOString(),
+    updatedAt: isoOrNull(data.updatedAt) ?? new Date().toISOString(),
+  };
+}
+
+async function resolveUserName(uid: string, email: string): Promise<string> {
+  try {
+    const snap = await db.collection(COLLECTIONS.users).doc(uid).get();
+    const data = snap.data() as Record<string, unknown> | undefined;
+    if (data) {
+      const first = String(data.firstName ?? "").trim();
+      const last = String(data.lastName ?? "").trim();
+      const full = `${first} ${last}`.trim();
+      if (full) return full;
+      const display = String(data.displayName ?? "").trim();
+      if (display) return display;
+    }
+  } catch {
+    /* fall back to the email local-part below */
+  }
+  return email.split("@")[0] ?? "Mindora user";
+}
+
+/* ---------------------- User: book / list / cancel ---------------------- */
+
+export const userCreateAppointment = onCall<
+  {type?: string; scheduledAt?: string; location?: string; reason?: string},
+  Promise<AppointmentRecord>
+>(async (req) => {
+  const uid = await requireUser(req);
+  const type = String(req.data?.type ?? "").trim();
+  if (!APPOINTMENT_TYPES.has(type)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Appointment type must be physical or virtual."
+    );
+  }
+  const scheduledAt = String(req.data?.scheduledAt ?? "").trim();
+  const ms = toMillis(scheduledAt);
+  if (!Number.isFinite(ms)) {
+    throw new HttpsError("invalid-argument", "Please choose a valid date and time.");
+  }
+  if (ms < Date.now() - 60_000) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Please choose a date and time in the future."
+    );
+  }
+  const location = String(req.data?.location ?? "").trim();
+  if (type === "physical" && !location) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Please provide the location for a physical appointment."
+    );
+  }
+  const reason = String(req.data?.reason ?? "").trim();
+  if (location.length > 300 || reason.length > 1000) {
+    throw new HttpsError("invalid-argument", "Some appointment details are too long.");
+  }
+
+  const record = await auth.getUser(uid);
+  const email = (record.email ?? "").toLowerCase();
+  if (!email) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Your account has no email address on file."
+    );
+  }
+  const userName = await resolveUserName(uid, email);
+
+  const ref = db.collection(COLLECTIONS.appointments).doc();
+  await ref.set({
+    userId: uid,
+    userEmail: email,
+    userName,
+    type,
+    scheduledAt: Timestamp.fromMillis(ms),
+    location: type === "physical" ? location : null,
+    meetingLink: null,
+    reason,
+    status: "pending",
+    adminNote: null,
+    proposedAt: null,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+
+  const now = new Date().toISOString();
+  return {
+    id: ref.id,
+    userId: uid,
+    userEmail: email,
+    userName,
+    type: type as AppointmentType,
+    scheduledAt: new Date(ms).toISOString(),
+    location: type === "physical" ? location : null,
+    meetingLink: null,
+    reason,
+    status: "pending",
+    adminNote: null,
+    proposedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+});
+
+export const userListAppointments = onCall<
+  {limit?: number},
+  Promise<AppointmentRecord[]>
+>(async (req) => {
+  const uid = await requireUser(req);
+  const requested = Number(req.data?.limit);
+  const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 50, 1), 100);
+  const snap = await db
+    .collection(COLLECTIONS.appointments)
+    .where("userId", "==", uid)
+    .limit(limit)
+    .get();
+  const list = snap.docs.map((doc) => appointmentFromDoc(doc.id, doc.data()));
+  list.sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
+  return list;
+});
+
+export const userCancelAppointment = onCall<
+  {appointmentId?: string},
+  Promise<{cancelled: boolean}>
+>(async (req) => {
+  const uid = await requireUser(req);
+  const id = String(req.data?.appointmentId ?? "").trim();
+  if (!id) {
+    throw new HttpsError("invalid-argument", "Appointment id is required.");
+  }
+  const ref = db.collection(COLLECTIONS.appointments).doc(id);
+  const doc = await ref.get();
+  if (!doc.exists) {
+    throw new HttpsError("not-found", "Appointment not found.");
+  }
+  const data = doc.data() as Record<string, unknown>;
+  if (data.userId !== uid) {
+    throw new HttpsError(
+      "permission-denied",
+      "You can only cancel your own appointments."
+    );
+  }
+  if (data.status === "approved") {
+    throw new HttpsError(
+      "failed-precondition",
+      "Approved appointments can't be cancelled online. Please contact support."
+    );
+  }
+  await ref.delete();
+  return {cancelled: true};
+});
+
+/* ---------------------- Admin: list / review / postpone ---------------------- */
+
+export const adminListAppointments = onCall<
+  {limit?: number},
+  Promise<AppointmentRecord[]>
+>(async (req) => {
+  await requireAdmin(req);
+  const requested = Number(req.data?.limit);
+  const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 200, 1), 500);
+  const snap = await db.collection(COLLECTIONS.appointments).limit(limit).get();
+  const list = snap.docs.map((doc) => appointmentFromDoc(doc.id, doc.data()));
+  list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return list;
+});
+
+export const adminReviewAppointment = onCall<
+  {appointmentId?: string; action?: string; meetingLink?: string; note?: string},
+  Promise<AppointmentRecord>
+>(async (req) => {
+  await requireAdmin(req);
+  const id = String(req.data?.appointmentId ?? "").trim();
+  const action = String(req.data?.action ?? "").trim();
+  if (!id) {
+    throw new HttpsError("invalid-argument", "Appointment id is required.");
+  }
+  if (action !== "approve" && action !== "reject") {
+    throw new HttpsError("invalid-argument", "Action must be approve or reject.");
+  }
+  const ref = db.collection(COLLECTIONS.appointments).doc(id);
+  const doc = await ref.get();
+  if (!doc.exists) {
+    throw new HttpsError("not-found", "Appointment not found.");
+  }
+  const current = doc.data() as Record<string, unknown>;
+  const type: AppointmentType = current.type === "virtual" ? "virtual" : "physical";
+  const meetingLink = String(req.data?.meetingLink ?? "").trim();
+  const existingLink =
+    typeof current.meetingLink === "string" ? current.meetingLink : "";
+  const finalLink = meetingLink || existingLink;
+  if (action === "approve" && type === "virtual" && !finalLink) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A meeting link is required to approve a virtual appointment."
+    );
+  }
+  const note = String(req.data?.note ?? "").trim();
+  const status: AppointmentStatus = action === "approve" ? "approved" : "rejected";
+
+  const update: Record<string, unknown> = {
+    status,
+    adminNote: note || null,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  if (action === "approve" && finalLink) update.meetingLink = finalLink;
+  await ref.update(update);
+
+  const record = appointmentFromDoc(id, {...current, ...update, updatedAt: new Date()});
+  const userEmail = String(current.userEmail ?? "").toLowerCase();
+  const userName = String(current.userName ?? "there");
+
+  const rows = [
+    {label: "Type", value: type === "virtual" ? "Virtual session" : "In-person session"},
+    {label: "Appointment time", value: formatSlot(current.scheduledAt)},
+  ];
+  if (type === "physical" && typeof current.location === "string") {
+    rows.push({label: "Location", value: current.location});
+  }
+  if (note) rows.push({label: "Note from our team", value: note});
+
+  let subject: string;
+  let html: string;
+  if (action === "approve") {
+    subject = "Your Mindora appointment is confirmed";
+    html = appointmentEmailHtml({
+      heading: "Your appointment is confirmed",
+      intro: `Hi ${userName}, good news — your appointment has been approved.`,
+      rows,
+      footnote:
+        type === "virtual" && finalLink ?
+          `Join your session here: <a href="${escapeHtml(finalLink)}">${escapeHtml(finalLink)}</a>` :
+          "We look forward to seeing you. Take care until then.",
+    });
+  } else {
+    subject = "Update about your Mindora appointment";
+    html = appointmentEmailHtml({
+      heading: "Your appointment could not be confirmed",
+      intro:
+        `Hi ${userName}, unfortunately we're unable to confirm this appointment. ` +
+        "You're welcome to book another time that works for you.",
+      rows,
+      footnote: "If you have questions, just reply to this email and our team will help.",
+    });
+  }
+
+  const emailed = await sendAppointmentEmail({to: userEmail, subject, html});
+  if (emailed) {
+    await ref.update({notifiedAt: FieldValue.serverTimestamp()}).catch(() => undefined);
+  }
+  return record;
+});
+
+export const adminPostponeAppointment = onCall<
+  {appointmentId?: string; proposedAt?: string; note?: string},
+  Promise<AppointmentRecord>
+>(async (req) => {
+  await requireAdmin(req);
+  const id = String(req.data?.appointmentId ?? "").trim();
+  const proposedAt = String(req.data?.proposedAt ?? "").trim();
+  if (!id) {
+    throw new HttpsError("invalid-argument", "Appointment id is required.");
+  }
+  const ms = toMillis(proposedAt);
+  if (!Number.isFinite(ms)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Please provide a valid new date and time."
+    );
+  }
+  const ref = db.collection(COLLECTIONS.appointments).doc(id);
+  const doc = await ref.get();
+  if (!doc.exists) {
+    throw new HttpsError("not-found", "Appointment not found.");
+  }
+  const current = doc.data() as Record<string, unknown>;
+  const note = String(req.data?.note ?? "").trim();
+
+  const update: Record<string, unknown> = {
+    status: "postponed",
+    proposedAt: Timestamp.fromMillis(ms),
+    adminNote: note || null,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  await ref.update(update);
+
+  const record = appointmentFromDoc(id, {...current, ...update, updatedAt: new Date()});
+  const rows = [
+    {label: "Original time", value: formatSlot(current.scheduledAt)},
+    {label: "New proposed time", value: formatSlot(ms)},
+  ];
+  if (note) rows.push({label: "Note from our team", value: note});
+
+  const emailed = await sendAppointmentEmail({
+    to: String(current.userEmail ?? "").toLowerCase(),
+    subject: "Your Mindora appointment has been moved",
+    html: appointmentEmailHtml({
+      heading: "We need to reschedule your appointment",
+      intro:
+        `Hi ${String(current.userName ?? "there")}, your appointment has been moved ` +
+        "to a new time. Please review the details below.",
+      rows,
+      footnote: "If the new time doesn't work for you, just reply and we'll find another slot.",
+    }),
+  });
+  if (emailed) {
+    await ref.update({notifiedAt: FieldValue.serverTimestamp()}).catch(() => undefined);
+  }
+  return record;
 });

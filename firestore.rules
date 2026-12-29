@@ -137,5 +137,22 @@ service cloud.firestore {
       allow update: if isAdmin();
       allow delete: if isAdmin();
     }
+
+    // -------------------- Appointments --------------------
+    // Appointments are booked by the signed-in owner and reviewed by an admin.
+    // Clients only book (status must be "pending") and may cancel their own
+    // booking; every approval / rejection / postponement goes through the
+    // Cloud Function (admin SDK) so the user can be emailed.
+    match /appointments/{appointmentId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.keys().hasAll(['userId', 'type', 'scheduledAt', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'userEmail', 'userName', 'type', 'scheduledAt', 'location', 'meetingLink', 'reason', 'status', 'adminNote', 'proposedAt', 'notifiedAt', 'createdAt', 'updatedAt']);
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid
+        && resource.data.status != 'approved';
+      allow update: if false;
+    }
   }
 }

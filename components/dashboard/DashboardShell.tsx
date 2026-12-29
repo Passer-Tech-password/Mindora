@@ -16,11 +16,13 @@ import {
   Menu,
   X,
   Flower2,
+  CalendarCheck,
 } from "lucide-react";
 
 const SIDEBAR_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/profile", label: "My Profile", icon: UserCircle2 },
+  { href: "/appointments", label: "Appointments", icon: CalendarCheck },
   { href: "/saved", label: "Saved Content", icon: Bookmark },
   { href: "/mood-history", label: "Mood History", icon: History },
   { href: "/community", label: "Community", icon: Users2 },
