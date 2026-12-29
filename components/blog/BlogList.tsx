@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { CalendarDays, Clock, FileText, RefreshCw, User } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, CalendarDays, Clock, FileText, RefreshCw, User } from "lucide-react";
 import { callables, type BlogPostRecord } from "@/lib/firebase/functions";
 import { Button } from "@/components/ui/Button";
 
@@ -120,14 +121,16 @@ export function BlogList() {
       {posts.map((post) => {
         const published = formatDate(post.createdAt);
         return (
-          <article
+          <Link
             key={post.id}
-            className="flex h-full flex-col rounded-3xl border border-lavender/50 bg-white p-6 shadow-card"
+            href={`/blog/${post.id}`}
+            aria-label={`Read "${post.title}"`}
+            className="group flex h-full flex-col rounded-3xl border border-lavender/50 bg-white p-6 shadow-card transition-all hover:-translate-y-0.5 hover:border-lavender hover:shadow-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primaryPurple/40"
           >
             <span className="inline-flex w-fit items-center rounded-full bg-softLavender px-3 py-1 text-xs font-medium text-primaryPurple">
               {post.category}
             </span>
-            <h3 className="mt-4 text-lg font-semibold text-brandText tracking-tight leading-snug">
+            <h3 className="mt-4 text-lg font-semibold text-brandText tracking-tight leading-snug group-hover:text-primaryPurple transition-colors">
               {post.title}
             </h3>
             <p className="mt-3 flex-1 text-sm text-brandSecondaryText leading-relaxed">
@@ -149,7 +152,14 @@ export function BlogList() {
                 </span>
               )}
             </div>
-          </article>
+            <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-primaryPurple">
+              Read article
+              <ArrowRight
+                className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                aria-hidden
+              />
+            </span>
+          </Link>
         );
       })}
     </div>

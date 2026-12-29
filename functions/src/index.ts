@@ -1049,6 +1049,46 @@ export const communityListPosts = onCall<
   });
 });
 
+export const communityGetPost = onCall<
+  {id: string},
+  Promise<{
+    id: string;
+    authorId: string;
+    authorName: string;
+    isAnonymous: boolean;
+    category: string;
+    content: string;
+    createdAt: string;
+    likesCount: number;
+    commentsCount: number;
+  }>
+>(async (req) => {
+  if (!req.auth?.uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const id = String(req.data?.id ?? "").trim();
+  if (!id) throw new HttpsError("invalid-argument", "A post id is required.");
+  const snap = await db.collection(COLLECTIONS.posts).doc(id).get();
+  if (!snap.exists) {
+    throw new HttpsError("not-found", "Post not found.");
+  }
+  const raw = snap.data() ?? {};
+  return {
+    id: snap.id,
+    authorId: String(raw.authorId ?? ""),
+    authorName: String(raw.authorName ?? "Community Member"),
+    isAnonymous: Boolean(raw.isAnonymous ?? false),
+    category: String(raw.category ?? "General"),
+    content: String(raw.content ?? ""),
+    createdAt:
+      raw.createdAt instanceof Timestamp ?
+        raw.createdAt.toDate().toISOString() :
+        new Date().toISOString(),
+    likesCount: Number(raw.likesCount ?? 0),
+    commentsCount: Number(raw.commentsCount ?? 0),
+  };
+});
+
 export const communityToggleLike = onCall<
   {postId: string},
   Promise<{liked: boolean; likesCount: number}>
@@ -1479,6 +1519,40 @@ export const blogListPosts = onCall<
           : new Date().toISOString(),
     };
   });
+});
+
+export interface BlogPostDetailRecord extends BlogPostRecord {
+  content: string;
+}
+
+export const blogGetPost = onCall<
+  {id: string},
+  Promise<BlogPostDetailRecord>
+>(async (req) => {
+  const id = String(req.data?.id ?? "").trim();
+  if (!id) {
+    throw new HttpsError("invalid-argument", "An article id is required.");
+  }
+  const snap = await db.collection(COLLECTIONS.blogPosts).doc(id).get();
+  // Drafts and missing documents are indistinguishable to the public so a
+  // guessed id can't reveal unpublished content.
+  const data = snap.exists ? snap.data() : undefined;
+  if (!data || data.published !== true) {
+    throw new HttpsError("not-found", "Article not found.");
+  }
+  return {
+    id: snap.id,
+    title: String(data.title ?? ""),
+    excerpt: String(data.excerpt ?? ""),
+    category: String(data.category ?? "Wellness"),
+    author: String(data.author ?? "Mindora Team"),
+    readMinutes: Number(data.readMinutes ?? 4),
+    content: String(data.content ?? ""),
+    createdAt:
+      data.createdAt instanceof Timestamp ?
+        data.createdAt.toDate().toISOString() :
+        new Date().toISOString(),
+  };
 });
 
 interface JobOpeningRecord {

@@ -682,7 +682,15 @@ export function CommunityClient() {
                           <MessageCircle className="h-4 w-4" aria-hidden />
                           {post.commentsCount}
                         </button>
-                        <div className="relative ml-auto">
+                        <Link
+                          href={`/community/${post.id}`}
+                          aria-label="Open this post"
+                          className="ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-brandSecondaryText hover:bg-softLavender/70 hover:text-primaryPurple transition-colors"
+                        >
+                          <span className="hidden sm:inline">Open</span>
+                          <ArrowRight className="h-4 w-4" aria-hidden />
+                        </Link>
+                        <div className="relative">
                           <button
                             type="button"
                             onClick={() =>

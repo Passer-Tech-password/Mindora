@@ -26,6 +26,7 @@ export interface BlogPostAdminRecord {
   id: string;
   title: string;
   excerpt: string;
+  content: string;
   category: string;
   author: string;
   readMinutes: number;
@@ -37,6 +38,7 @@ export interface BlogPostAdminRecord {
 export interface BlogPostInput {
   title: string;
   excerpt: string;
+  content: string;
   category: string;
   author: string;
   readMinutes: number;
@@ -75,6 +77,7 @@ function normalizePost(
     id,
     title: String(raw.title ?? ""),
     excerpt: String(raw.excerpt ?? ""),
+    content: String(raw.content ?? ""),
     category: String(raw.category ?? "Wellness"),
     author: String(raw.author ?? "Mindora Team"),
     readMinutes: Number(raw.readMinutes ?? 4),
@@ -99,6 +102,7 @@ export async function createBlogPost(
   const payload = {
     title: input.title.trim(),
     excerpt: input.excerpt.trim(),
+    content: input.content.trim(),
     category: input.category.trim() || "Wellness",
     author: input.author.trim() || "Mindora Team",
     readMinutes: input.readMinutes,

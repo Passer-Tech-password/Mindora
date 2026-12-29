@@ -66,7 +66,7 @@ import { getFirebaseFirestore } from "@/lib/firebase/config";
 import { callables, type AppointmentRecord, type CallableResult } from "@/lib/firebase/functions";
 import { collection, getDocs, limit as fsLimit, query } from "firebase/firestore";
 import { footerLinks } from "@/constants";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 
 type ActiveSection =
@@ -97,6 +97,15 @@ const ADMIN_SIDEBAR: { section: ActiveSection; Icon: typeof Users; sectionLabel:
   { section: "Content", Icon: Newspaper, sectionLabel: "Website Content" },
   { section: "Settings", Icon: Settings, sectionLabel: "Admin Settings", group: "SETTINGS" },
 ];
+
+/** Every admin section, used to validate the `?section=` deep link. */
+const ADMIN_SECTIONS = ADMIN_SIDEBAR.map((item) => item.section);
+
+function sectionFromParam(value: string | null): ActiveSection {
+  return value && (ADMIN_SECTIONS as string[]).includes(value)
+    ? (value as ActiveSection)
+    : "Dashboard";
+}
 
 const RANGE_TABS = ["7D", "30D", "90D", "1Y"] as const;
 type RangeTab = (typeof RANGE_TABS)[number];
@@ -459,10 +468,30 @@ export function AdminClient() {
     listCommunityPosts,
   } = useAuth();
   const router = useRouter();
-  const [active, setActive] = React.useState<ActiveSection>("Dashboard");
+  const searchParams = useSearchParams();
+  const [active, setActive] = React.useState<ActiveSection>(() =>
+    sectionFromParam(searchParams.get("section"))
+  );
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [range, setRange] = React.useState<RangeTab>("30D");
   const [searchQuery, setSearchQuery] = React.useState("");
+
+  // Deep-link the active admin section so refresh/share keeps context.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (active === "Dashboard") {
+      params.delete("section");
+    } else {
+      params.set("section", active);
+    }
+    const qs = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${qs ? `?${qs}` : ""}`
+    );
+  }, [active]);
 
   const [stats, setStats] = React.useState<AdminStats | null>(null);
   const [profiles, setProfiles] = React.useState<UserProfileRecord[]>([]);
@@ -534,6 +563,7 @@ export function AdminClient() {
   const [postAuthor, setPostAuthor] = React.useState("Mindora Team");
   const [postReadMinutes, setPostReadMinutes] = React.useState(4);
   const [postExcerpt, setPostExcerpt] = React.useState("");
+  const [postContent, setPostContent] = React.useState("");
   const [postPublished, setPostPublished] = React.useState(true);
   const [postSaving, setPostSaving] = React.useState(false);
 
@@ -659,6 +689,7 @@ export function AdminClient() {
     setPostAuthor("Mindora Team");
     setPostReadMinutes(4);
     setPostExcerpt("");
+    setPostContent("");
     setPostPublished(true);
     setPostsError(null);
     setPostModal(true);
@@ -671,6 +702,7 @@ export function AdminClient() {
     setPostAuthor(p.author);
     setPostReadMinutes(p.readMinutes);
     setPostExcerpt(p.excerpt);
+    setPostContent(p.content);
     setPostPublished(p.published);
     setPostsError(null);
     setPostModal(true);
@@ -684,6 +716,7 @@ export function AdminClient() {
     const payload = {
       title: postTitle,
       excerpt: postExcerpt,
+      content: postContent,
       category: postCategory,
       author: postAuthor,
       readMinutes: Number(postReadMinutes) || 1,
@@ -3489,6 +3522,19 @@ export function AdminClient() {
               placeholder="A short summary shown on the blog card."
               className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
             />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-brandText/70 mb-1.5 block">Article content</label>
+            <textarea
+              rows={10}
+              value={postContent}
+              onChange={(e) => setPostContent(e.target.value)}
+              placeholder="Write the full article. Separate paragraphs with a blank line."
+              className="w-full rounded-xl border border-softLavender bg-offWhite px-3 py-2.5 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-primaryPurple/30"
+            />
+            <p className="mt-1 text-[11px] text-brandText/50">
+              Blank lines create new paragraphs on the published article page.
+            </p>
           </div>
           {postsError && (
             <p role="alert" className="text-xs text-red-600">

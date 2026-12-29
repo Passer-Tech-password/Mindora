@@ -279,6 +279,11 @@ export const callables = {
         commentsCount: number;
       }[]
     >("communityListPosts", input),
+  communityGetPost: (input: {id: string}) =>
+    callFunction<{id: string}, CommunityPostDetailRecord>(
+      "communityGetPost",
+      input
+    ),
   communityToggleLike: (input: {postId: string}) =>
     callFunction<{postId: string}, {liked: boolean; likesCount: number}>(
       "communityToggleLike",
@@ -402,6 +407,8 @@ export const callables = {
   /* Public content */
   blogListPosts: (input: {limit?: number} = {}) =>
     callFunction<{limit?: number}, BlogPostRecord[]>("blogListPosts", input),
+  blogGetPost: (input: {id: string}) =>
+    callFunction<{id: string}, BlogPostDetailRecord>("blogGetPost", input),
   careersListOpenings: () =>
     callFunction<Record<string, unknown>, JobOpeningRecord[]>(
       "careersListOpenings",
@@ -465,6 +472,22 @@ export interface BlogPostRecord {
   author: string;
   readMinutes: number;
   createdAt: string;
+}
+
+export interface BlogPostDetailRecord extends BlogPostRecord {
+  content: string;
+}
+
+export interface CommunityPostDetailRecord {
+  id: string;
+  authorId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  category: string;
+  content: string;
+  createdAt: string;
+  likesCount: number;
+  commentsCount: number;
 }
 
 export interface JobOpeningRecord {
