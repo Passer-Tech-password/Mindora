@@ -4,6 +4,7 @@ import { Affirmation } from "@/lib/models";
 import { requireAdmin, requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 function row(raw: Record<string, unknown>) {
   return {

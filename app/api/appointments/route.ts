@@ -11,6 +11,7 @@ import {
 } from "@/lib/appointments/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List the signed-in user's appointments (newest scheduled first). */
 export async function GET(req: Request) {

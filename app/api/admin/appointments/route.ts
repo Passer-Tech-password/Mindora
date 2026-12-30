@@ -8,6 +8,7 @@ import {
 } from "@/lib/appointments/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** Admin: list every appointment (newest request first). */
 export async function GET(req: Request) {

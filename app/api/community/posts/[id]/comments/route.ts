@@ -4,6 +4,7 @@ import { Comment, Post, User } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 function row(raw: Record<string, unknown>) {
   const isAnonymous = Boolean(raw.isAnonymous ?? false);

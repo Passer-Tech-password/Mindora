@@ -4,6 +4,7 @@ import { Challenge } from "@/lib/models";
 import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 function row(raw: Record<string, unknown>) {
   const status = raw.status;

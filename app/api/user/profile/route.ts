@@ -4,6 +4,7 @@ import { User } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** Return the signed-in user's profile document (null when none exists yet). */
 export async function GET(req: Request) {

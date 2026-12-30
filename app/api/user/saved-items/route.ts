@@ -5,6 +5,7 @@ import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 import { getEntitlement, FREE_SAVE_LIMIT } from "@/lib/premium/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List the signed-in user's saved items (newest first, optionally by kind). */
 export async function GET(req: Request) {

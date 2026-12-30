@@ -13,6 +13,7 @@ import {
 import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 type Row = Record<string, unknown>;
 

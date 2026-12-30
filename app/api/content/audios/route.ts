@@ -5,6 +5,7 @@ import { requireAdmin, optionalUser, apiErrorResponse } from "@/lib/auth/guard";
 import { getEntitlement, FREE_TRACK_LIMIT } from "@/lib/premium/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /**
  * List audio tracks (newest first). Public, but free callers only receive a

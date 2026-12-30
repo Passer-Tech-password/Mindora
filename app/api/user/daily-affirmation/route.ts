@@ -4,6 +4,7 @@ import { Affirmation } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** A deterministic "affirmation of the day" for the signed-in user. */
 export async function GET(req: Request) {

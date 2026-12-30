@@ -4,6 +4,7 @@ import { Post } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** Fetch a single community post. */
 export async function GET(

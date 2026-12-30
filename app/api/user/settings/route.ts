@@ -4,6 +4,7 @@ import { UserSettings } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** Return the signed-in user's settings document (raw; the client normalizes). */
 export async function GET(req: Request) {

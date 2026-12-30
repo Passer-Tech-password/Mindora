@@ -4,6 +4,7 @@ import { Mood, User } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List the signed-in user's mood history (newest first). */
 export async function GET(req: Request) {

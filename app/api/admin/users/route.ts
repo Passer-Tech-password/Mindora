@@ -4,6 +4,7 @@ import { User } from "@/lib/models";
 import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List user accounts (newest first). Admin-only. */
 export async function GET(req: Request) {

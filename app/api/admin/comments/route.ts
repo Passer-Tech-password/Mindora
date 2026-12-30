@@ -4,6 +4,7 @@ import { Comment } from "@/lib/models";
 import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List the most recent comments for moderation. Admin-only. */
 export async function GET(req: Request) {
