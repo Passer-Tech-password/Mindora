@@ -4,6 +4,7 @@ import { JobOpening } from "@/lib/models";
 import { apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List open job openings. Public. */
 export async function GET() {

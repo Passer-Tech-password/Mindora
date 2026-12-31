@@ -7,6 +7,7 @@
  * Never import this module from a client component.
  */
 
+import dns from "node:dns";
 import mongoose, { type Mongoose } from "mongoose";
 
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -40,20 +41,89 @@ export async function connectToDatabase(): Promise<Mongoose> {
   if (!MONGODB_URI) throw new Error("mongodb-unconfigured");
 
   if (!cached.promise) {
-    cached.promise = mongoose.connect(MONGODB_URI, {
-      dbName: MONGODB_DB_NAME || undefined,
-      bufferCommands: false,
-      maxPoolSize: 10,
-      serverSelectionTimeoutMS: 8000,
+    cached.promise = openConnection().catch((err) => {
+      cached.promise = null;
+      logConnectionError(err);
+      throw err;
     });
   }
-  try {
-    cached.conn = await cached.promise;
-  } catch (err) {
-    cached.promise = null;
-    throw err;
-  }
+  cached.conn = await cached.promise;
   return cached.conn;
+}
+
+const PUBLIC_DNS_SERVERS = ["8.8.8.8", "1.1.1.1"];
+
+const CONNECT_OPTIONS = {
+  dbName: MONGODB_DB_NAME || undefined,
+  bufferCommands: false,
+  maxPoolSize: 10,
+  serverSelectionTimeoutMS: 8000,
+};
+
+/** Host portion of a `mongodb+srv://` URI (credentials stripped), or null. */
+function srvHost(uri: string): string | null {
+  const match = /^mongodb\+srv:\/\//i.exec(uri);
+  if (!match) return null;
+  const authority = uri.slice(match[0].length).split(/[/?]/)[0];
+  const host = authority.includes("@")
+    ? authority.slice(authority.lastIndexOf("@") + 1)
+    : authority;
+  return host || null;
+}
+
+/**
+ * Some networks' DNS resolvers refuse the SRV lookup that `mongodb+srv://`
+ * requires (`querySrv ECONNREFUSED`). When that happens, point the c-ares
+ * resolvers at public DNS *before* connecting — retrying a failed
+ * `mongoose.connect()` on the same connection is unreliable. This only affects
+ * SRV/TXT lookups (dns.resolve*), never the OS resolver used by fetch.
+ */
+async function ensureSrvResolvable(uri: string): Promise<void> {
+  const host = srvHost(uri);
+  if (!host) return;
+  try {
+    await dns.promises.resolveSrv(`_mongodb._tcp.${host}`);
+  } catch {
+    console.warn(
+      "[mongodb] SRV lookup was refused by the system resolver; using " +
+        `public DNS servers (${PUBLIC_DNS_SERVERS.join(", ")}).`
+    );
+    dns.setServers(PUBLIC_DNS_SERVERS);
+  }
+}
+
+async function openConnection(): Promise<Mongoose> {
+  const uri = MONGODB_URI as string;
+  await ensureSrvResolvable(uri);
+  return mongoose.connect(uri, CONNECT_OPTIONS);
+}
+
+/**
+ * Log a clear, actionable server-side message for connection failures without
+ * leaking the connection string or credentials. The client still receives a
+ * generic 500 from `apiErrorResponse`.
+ */
+function logConnectionError(err: unknown): void {
+  const name = err instanceof Error ? err.name : "UnknownError";
+  const message = err instanceof Error ? err.message : String(err);
+  if (name === "MongooseServerSelectionError") {
+    console.error(
+      "[mongodb] Could not reach the MongoDB Atlas cluster. Confirm the " +
+        "cluster is running and that this environment's IP is allowed in " +
+        "Atlas → Network Access. Raw error:",
+      message
+    );
+    return;
+  }
+  if (name === "MongoServerError" && /auth/i.test(message)) {
+    console.error(
+      "[mongodb] Authentication failed. Check the username/password in " +
+        "MONGODB_URI (URL-encode special characters). Raw error:",
+      message
+    );
+    return;
+  }
+  console.error("[mongodb] Connection failed:", message);
 }
 
 /**

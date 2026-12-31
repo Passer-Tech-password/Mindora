@@ -4,6 +4,7 @@ import { BlogPost } from "@/lib/models";
 import { apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /** List published blog posts (newest first). Public. */
 export async function GET(req: Request) {

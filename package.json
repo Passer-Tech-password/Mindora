@@ -15,6 +15,7 @@
     "firebase-admin": "^14.7.0",
     "framer-motion": "^11.2.10",
     "lucide-react": "^0.395.0",
+    "mongodb": "^7.10.1",
     "mongoose": "^9.14.1",
     "next": "14.2.4",
     "react": "^18.3.1",

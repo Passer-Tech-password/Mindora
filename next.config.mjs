@@ -11,6 +11,17 @@ const nextConfig = {
       },
     ],
   },
+  async headers() {
+    return [
+      {
+        // API responses are per-user (they depend on the Authorization
+        // header), so they must never be cached publicly or shared between
+        // users. The handlers are already dynamic; this makes it explicit.
+        source: "/api/:path*",
+        headers: [{ key: "Cache-Control", value: "no-store, max-age=0" }],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

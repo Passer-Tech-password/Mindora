@@ -20,6 +20,7 @@
  *   FIREBASE_ADMIN_PROJECT_ID, FIREBASE_ADMIN_CLIENT_EMAIL, FIREBASE_ADMIN_PRIVATE_KEY
  */
 
+import dns from "node:dns";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -141,6 +142,40 @@ function initFirebase() {
   return admin.firestore();
 }
 
+/** Host portion of a mongodb+srv URI (credentials stripped), or null. */
+function srvHost(uri) {
+  const match = /^mongodb\+srv:\/\//i.exec(uri);
+  if (!match) return null;
+  const authority = uri.slice(match[0].length).split(/[/?]/)[0];
+  const host = authority.includes("@")
+    ? authority.slice(authority.lastIndexOf("@") + 1)
+    : authority;
+  return host || null;
+}
+
+/**
+ * Some network resolvers refuse the SRV lookup required by `mongodb+srv://`
+ * (querySrv ECONNREFUSED). Switch to public DNS before connecting when that
+ * happens — retrying a failed mongoose.connect() is unreliable.
+ */
+async function connectMongo(uri) {
+  const host = srvHost(uri);
+  if (host) {
+    try {
+      await dns.promises.resolveSrv(`_mongodb._tcp.${host}`);
+    } catch {
+      console.warn(
+        "[mongodb] SRV lookup refused by the system resolver; using public DNS servers (8.8.8.8, 1.1.1.1)."
+      );
+      dns.setServers(["8.8.8.8", "1.1.1.1"]);
+    }
+  }
+  await mongoose.connect(uri, {
+    dbName: process.env.MONGODB_DB_NAME || undefined,
+    serverSelectionTimeoutMS: 15000,
+  });
+}
+
 async function main() {
   const { apply, selected } = parseArgs(process.argv.slice(2));
   const uri = process.env.MONGODB_URI;
@@ -152,10 +187,7 @@ async function main() {
 
   const firestore = initFirebase();
 
-  await mongoose.connect(uri, {
-    dbName: process.env.MONGODB_DB_NAME || undefined,
-    serverSelectionTimeoutMS: 15000,
-  });
+  await connectMongo(uri);
   const db = mongoose.connection.db;
 
   let totalRead = 0;
