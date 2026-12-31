@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { Comment, Post, User } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
+import { parseLimit } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,8 +29,7 @@ export async function GET(
     await requireUser(req);
     const postId = params.id;
     await connectToDatabase();
-    const requested = Number(new URL(req.url).searchParams.get("limit"));
-    const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 100, 1), 300);
+    const limit = parseLimit(new URL(req.url).searchParams.get("limit"), 100, 300);
     const docs = await Comment.find({ postId }).sort({ createdAt: 1 }).limit(limit);
     return NextResponse.json(
       docs.map((d) => row(d.toJSON() as unknown as Record<string, unknown>))

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/lib/models";
 import { requireAdmin, apiErrorResponse } from "@/lib/auth/guard";
+import { parseLimit } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,8 +12,7 @@ export async function GET(req: Request) {
   try {
     await requireAdmin(req);
     await connectToDatabase();
-    const requested = Number(new URL(req.url).searchParams.get("limit"));
-    const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 100, 1), 500);
+    const limit = parseLimit(new URL(req.url).searchParams.get("limit"), 100, 500);
 
     const docs = await User.find().sort({ createdAt: -1 }).limit(limit);
     return NextResponse.json(

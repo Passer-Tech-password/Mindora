@@ -5,6 +5,24 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/**
+ * Parse a `limit` query parameter into a safe page size.
+ *
+ * An absent or blank value must fall back to `fallback` — note that
+ * `Number(null)` and `Number("")` are both `0`, so a naive parse would silently
+ * clamp the page size to 1 instead of using the intended default.
+ */
+export function parseLimit(
+  raw: string | null | undefined,
+  fallback: number,
+  max: number
+): number {
+  const trimmed = raw == null ? "" : String(raw).trim();
+  const parsed = trimmed === "" ? NaN : Number(trimmed);
+  const value = Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+  return Math.min(Math.max(value, 1), max);
+}
+
 export function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);

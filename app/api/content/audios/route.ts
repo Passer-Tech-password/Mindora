@@ -3,6 +3,7 @@ import { connectToDatabase } from "@/lib/mongodb";
 import { Audio } from "@/lib/models";
 import { requireAdmin, optionalUser, apiErrorResponse } from "@/lib/auth/guard";
 import { getEntitlement, FREE_TRACK_LIMIT } from "@/lib/premium/server";
+import { parseLimit } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,8 +24,7 @@ export async function GET(req: Request) {
     const url = new URL(req.url);
     const category = url.searchParams.get("category");
     const publishedOnly = url.searchParams.get("publishedOnly") === "true";
-    const requested = Number(url.searchParams.get("limit"));
-    const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 100, 1), 500);
+    const limit = parseLimit(url.searchParams.get("limit"), 100, 500);
 
     const filter: Record<string, unknown> = {};
     if (publishedOnly || !entitlement.admin) filter.published = true;

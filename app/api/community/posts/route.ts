@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { Post, User } from "@/lib/models";
 import { requireUser, apiErrorResponse } from "@/lib/auth/guard";
+import { parseLimit } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,8 +28,7 @@ export async function GET(req: Request) {
     await connectToDatabase();
     const url = new URL(req.url);
     const category = url.searchParams.get("category");
-    const requested = Number(url.searchParams.get("limit"));
-    const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 20, 1), 100);
+    const limit = parseLimit(url.searchParams.get("limit"), 20, 100);
 
     const filter: Record<string, unknown> = {};
     if (category) filter.category = category;

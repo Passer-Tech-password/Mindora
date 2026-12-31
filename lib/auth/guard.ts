@@ -75,6 +75,27 @@ const STATUS_BY_ERROR: Record<string, number> = {
 /** Convert a thrown guard/database error into a JSON Response. */
 export function apiErrorResponse(err: unknown): Response {
   const message = err instanceof Error ? err.message : "";
+  const name = err instanceof Error ? err.name : "";
+
+  // Malformed input is a client error, never a server fault. Mongoose throws a
+  // CastError/ValidationError when a query or document receives a value of the
+  // wrong type, and an unparsable JSON body surfaces as a SyntaxError — all of
+  // these must be answered with 400 rather than a generic 500.
+  if (name === "CastError" || name === "ValidationError" || name === "SyntaxError") {
+    return Response.json({ error: "Invalid request." }, { status: 400 });
+  }
+
+  // The database being unreachable (e.g. Atlas paused / IP not allowlisted) is
+  // a transient outage, not a bug in the request — report 503 so clients can
+  // retry, and keep the actionable detail in the server log.
+  if (name === "MongooseServerSelectionError") {
+    console.error("[api] database unreachable", err);
+    return Response.json(
+      { error: "Service temporarily unavailable." },
+      { status: 503 }
+    );
+  }
+
   const status = STATUS_BY_ERROR[message] ?? 500;
   if (status === 500) {
     console.error("[api] unhandled error", err);

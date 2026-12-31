@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { BlogPost } from "@/lib/models";
 import { apiErrorResponse } from "@/lib/auth/guard";
+import { parseLimit } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,8 +11,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   try {
     await connectToDatabase();
-    const requested = Number(new URL(req.url).searchParams.get("limit"));
-    const limit = Math.min(Math.max(Number.isFinite(requested) ? requested : 20, 1), 50);
+    const limit = parseLimit(new URL(req.url).searchParams.get("limit"), 20, 50);
     const docs = await BlogPost.find({ published: true })
       .sort({ createdAt: -1 })
       .limit(limit);
