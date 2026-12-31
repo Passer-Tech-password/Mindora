@@ -277,6 +277,7 @@ export function DashboardClient() {
   const [newPostContent, setNewPostContent] = React.useState("");
   const [newPostCategory, setNewPostCategory] = React.useState("Daily Wins");
   const [newPostSubmitting, setNewPostSubmitting] = React.useState(false);
+  const [postActionError, setPostActionError] = React.useState<string | null>(null);
 
   const POST_CATEGORIES = [
     "Daily Wins",
@@ -596,21 +597,26 @@ export function DashboardClient() {
     const wasLiked = !!likedPosts[postId];
     const nextLiked = !wasLiked;
     const nextCount = Math.max(0, baseLikes + (nextLiked ? 1 : -1));
+    setPostActionError(null);
     setLikedPosts((s) => ({...s, [postId]: nextLiked}));
     setPostLikeCounts((s) => ({...s, [postId]: nextCount}));
     try {
       const res = await likePost(postId);
       setLikedPosts((s) => ({...s, [postId]: res.liked}));
       setPostLikeCounts((s) => ({...s, [postId]: res.likesCount}));
-    } catch {
+    } catch (err) {
       setLikedPosts((s) => ({...s, [postId]: wasLiked}));
       setPostLikeCounts((s) => ({...s, [postId]: baseLikes}));
+      setPostActionError(
+        err instanceof Error ? err.message : "Unable to update this post right now."
+      );
     }
   };
 
   const onCreateNewPost = async () => {
     if (!newPostContent.trim() || newPostSubmitting) return;
     setNewPostSubmitting(true);
+    setPostActionError(null);
     try {
       const created = await createCommunityPost({
         category: newPostCategory,
@@ -620,8 +626,11 @@ export function DashboardClient() {
       setNewPostOpen(false);
       setNewPostContent("");
       setNewPostCategory("Daily Wins");
-    } catch {
-      /* ignore - UI stays open, user can retry */
+    } catch (err) {
+      /* keep the modal open so the member can retry, but say why it failed */
+      setPostActionError(
+        err instanceof Error ? err.message : "Unable to publish your post right now."
+      );
     } finally {
       setNewPostSubmitting(false);
     }
@@ -630,6 +639,7 @@ export function DashboardClient() {
   const onSharePost = async (postId: string, content: string) => {
     if (typeof window === "undefined") return;
     const shareUrl = `${window.location.origin}/community#${postId}`;
+    setPostActionError(null);
     try {
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
         await navigator.share({ title: "Mindora Community", text: content, url: shareUrl });
@@ -637,7 +647,9 @@ export function DashboardClient() {
       }
       if (typeof navigator !== "undefined" && navigator.clipboard) {
         await navigator.clipboard.writeText(shareUrl);
+        return;
       }
+      setPostActionError("Sharing isn't supported in this browser.");
     } catch {
       /* the user dismissed the share sheet */
     }
@@ -1968,12 +1980,21 @@ export function DashboardClient() {
                       size="sm"
                       variant="primary"
                       rightIcon={<Plus className="h-3.5 w-3.5" />}
-                      onClick={() => setNewPostOpen(true)}
+                      onClick={() => {
+                        setPostActionError(null);
+                        setNewPostOpen(true);
+                      }}
                     >
                       New Post
                     </Button>
                   </div>
                 </div>
+
+                {postActionError && (
+                  <p className="mb-4 rounded-2xl bg-red-50 px-3 py-2 text-[12px] text-red-600">
+                    {postActionError}
+                  </p>
+                )}
 
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   {visiblePosts.length === 0 ? (
@@ -2194,6 +2215,12 @@ export function DashboardClient() {
                 </div>
               </div>
             </div>
+
+            {postActionError && (
+              <p className="mt-4 rounded-2xl bg-red-50 px-3 py-2 text-[12px] text-red-600">
+                {postActionError}
+              </p>
+            )}
 
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2 sm:gap-3">
               <Button

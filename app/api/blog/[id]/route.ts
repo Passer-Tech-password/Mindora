@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { isValidObjectId } from "mongoose";
 import { connectToDatabase } from "@/lib/mongodb";
 import { BlogPost } from "@/lib/models";
 import { apiErrorResponse } from "@/lib/auth/guard";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /**
  * Fetch a published blog post. Drafts and missing documents are
@@ -16,6 +18,8 @@ export async function GET(
 ) {
   try {
     const id = params.id;
+    // An id that can't be a document id is simply "not found" — never a 500.
+    if (!isValidObjectId(id)) throw new Error("not-found");
     await connectToDatabase();
     const doc = await BlogPost.findById(id);
     if (!doc) throw new Error("not-found");

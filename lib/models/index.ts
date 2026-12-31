@@ -6,12 +6,24 @@
  * data maps 1:1.
  */
 
-import { Schema, model, models, type Model } from "mongoose";
+import { Schema, model, models, Types, type Model } from "mongoose";
 import { schemaOptions } from "@/lib/mongodb";
 
 /** Reuse the existing model on hot-reload instead of recompiling it. */
 function defineModel(name: string, collection: string, schema: Schema): Model<unknown> {
-  return (models[name] as Model<unknown>) ?? model(name, schema, collection);
+  const existing = models[name] as Model<unknown> | undefined;
+  if (existing) return existing;
+
+  // `_id` must be declared as a *path*: setting it in the schema options is a
+  // no-op in Mongoose, which would silently leave the default ObjectId `_id`
+  // in place. String ids let the Firestore → MongoDB migration keep document
+  // ids verbatim (so references stay intact) and stop `findById` from throwing
+  // a CastError when it is handed a non-ObjectId id.
+  schema.add({
+    _id: { type: String, default: () => new Types.ObjectId().toHexString() },
+  });
+
+  return model(name, schema, collection) as unknown as Model<unknown>;
 }
 
 const timestamps = schemaOptions;

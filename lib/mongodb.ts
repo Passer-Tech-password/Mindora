@@ -147,10 +147,9 @@ export function schemaToJSON(
 
 export const schemaOptions = {
   timestamps: true,
-  // Store `_id` as a string so the migration can preserve the original
-  // Firestore document IDs verbatim (their references stay intact) and so
-  // new Mongoose documents still expose an opaque string id to the client.
-  _id: String as unknown as boolean,
+  // NOTE: `_id` is declared as a *path* inside `defineModel()` in
+  // lib/models/index.ts — setting `_id` in schema options is a no-op in
+  // Mongoose, so it must live on the schema definition instead.
   toJSON: { virtuals: false, versionKey: false, transform: schemaToJSON },
   toObject: { virtuals: false, versionKey: false, transform: schemaToJSON },
 };
