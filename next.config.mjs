@@ -21,7 +21,8 @@ const nextConfig = {
     // firebase-admin -> jwks-rsa -> lru-memoizer.
     outputFileTracingIncludes: {
       "/**": [
-        "./node_modules/**/lru-cache/**/*",
+        "./node_modules/jwks-rsa/node_modules/lru-cache/**/*",
+        "./node_modules/lru-memoizer/node_modules/lru-cache/**/*",
         "./node_modules/async-function/**/*",
         "./node_modules/generator-function/**/*",
       ],
