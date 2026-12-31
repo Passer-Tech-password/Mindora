@@ -1,6 +1,32 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: "standalone",
   reactStrictMode: true,
+  // Keep these server-only packages out of the webpack server bundle so
+  // Vercel's file tracer follows their real `require()` graph. Bundling
+  // `firebase-admin` makes the tracer pick the wrong export condition for the
+  // transitive `lru-memoizer` → `lru-cache` dependency and drop
+  // `dist/esm/node/index.min.js`, which crashes every route that imports the
+  // auth/database chain at module load (serving an opaque HTML 500).
+  experimental: {
+    serverComponentsExternalPackages: ["firebase-admin", "mongoose", "mongodb"],
+    // Vercel's file tracer resolves the "require" export condition, but Node
+    // 22.12+ makes `require()` prefer the newer "module-sync" condition. For
+    // these packages those conditions point at different files, so only the
+    // CommonJS copy is traced while Node loads the ESM one at runtime, and
+    // every route importing the auth/database chain dies with MODULE_NOT_FOUND
+    // (serving an opaque HTML 500). Force the full subtrees in.
+    // `lru-cache@11` is nested twice: firebase-admin → jwks-rsa and
+    // firebase-admin → jwks-rsa → lru-memoizer.
+    outputFileTracingIncludes: {
+      "/api/**": [
+        "./node_modules/jwks-rsa/node_modules/lru-cache/**/*",
+        "./node_modules/lru-memoizer/node_modules/lru-cache/**/*",
+        "./node_modules/async-function/**/*",
+        "./node_modules/generator-function/**/*",
+      ],
+    },
+  },
   images: {
     remotePatterns: [
       {
