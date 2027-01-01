@@ -2,30 +2,21 @@
 const nextConfig = {
   reactStrictMode: true,
   // Keep these server-only packages out of the webpack server bundle so
-  // Vercel's file tracer follows their real `require()` graph. Bundling
-  // `firebase-admin` makes the tracer pick the wrong export condition for the
-  // transitive `lru-memoizer` → `lru-cache` dependency and drop
-  // `dist/esm/node/index.min.js`, which crashes every route that imports the
-  // auth/database chain at module load (serving an opaque HTML 500).
+  // Vercel's file tracer follows their real `require()` graph instead of
+  // bundling them (they have native/dynamic requires that do not bundle well).
   experimental: {
     serverComponentsExternalPackages: ["firebase-admin", "mongoose", "mongodb"],
-    // Vercel's file tracer resolves the "require" export condition, but Node
-    // 22.10+ makes require() prefer the newer "module-sync" condition. For
-    // these packages those conditions point at different files, so only the
-    // CommonJS copy is traced while Node loads the ESM one at runtime, and
-    // every route importing the auth/database chain dies with MODULE_NOT_FOUND
-    // (serving an opaque HTML 500). This is a known upstream bug:
-    // https://github.com/vercel/next.js/issues/90567 — the supported workaround
-    // is to force the full packages into the traced output.
-    // `lru-cache@11` is nested twice: firebase-admin -> jwks-rsa and
-    // firebase-admin -> jwks-rsa -> lru-memoizer.
+    // The real fix for the module-load crash lives in package.json `overrides`:
+    // `lru-cache` is pinned to v10, which has no "module-sync" export condition.
+    // v11 shipped a "module-sync" (ESM) entry that Node 22.10+ selects for
+    // require(), while Vercel's file tracer resolves the "require" (CJS) entry —
+    // so the file Node actually loads was never traced and every route that
+    // imports firebase-admin (-> jwks-rsa -> lru-cache) died with
+    // MODULE_NOT_FOUND, served as an opaque HTML 500. Pinning removes the split
+    // entirely. This small include is a belt-and-suspenders safety net.
+    // Upstream context: https://github.com/vercel/next.js/issues/90567
     outputFileTracingIncludes: {
-      "/**": [
-        "./node_modules/jwks-rsa/node_modules/lru-cache/**/*",
-        "./node_modules/lru-memoizer/node_modules/lru-cache/**/*",
-        "./node_modules/async-function/**/*",
-        "./node_modules/generator-function/**/*",
-      ],
+      "/**": ["./node_modules/lru-cache/**/*"],
     },
   },
   images: {
