@@ -38,6 +38,7 @@
     "typescript": "^5.4.5"
   },
   "overrides": {
+    "jose": "4.15.9",
     "lru-cache": "10.4.3"
   }
 }

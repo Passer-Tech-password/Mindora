@@ -37,7 +37,6 @@ export async function GET(): Promise<Response> {
   const probes: Probe[] = [];
   probes.push(await probe("firebase-admin/app", () => import("firebase-admin/app")));
   probes.push(await probe("firebase-admin/auth", () => import("firebase-admin/auth")));
-  probes.push(await probe("firebase-admin", () => import("firebase-admin")));
   probes.push(await probe("mongoose", () => import("mongoose")));
   probes.push(await probe("mongodb", () => import("mongodb")));
 
@@ -58,6 +57,8 @@ export async function GET(): Promise<Response> {
     platform: process.platform,
     arch: process.arch,
     cwd: process.cwd(),
+    requireModule: (process.features as unknown as Record<string, unknown>).require_module ?? null,
+    nodeOptions: process.env.NODE_OPTIONS ?? null,
     env,
     modules: probes,
     database: { ok: dbOk, detail: dbDetail },
