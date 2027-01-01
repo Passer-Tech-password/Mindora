@@ -34,6 +34,20 @@ export async function requireUserId(req: Request): Promise<{ uid: string; email:
   const header = req.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) throw new Error("unauthenticated");
-  const decoded = await adminAuth().verifyIdToken(token);
+  const auth = adminAuth();
+  let decoded;
+  try {
+    decoded = await auth.verifyIdToken(token);
+  } catch (err) {
+    // A rejected token (malformed, expired, revoked, disabled user, …) is an
+    // authentication failure, not a server fault — map it to 401 so clients
+    // re-authenticate instead of surfacing a 500. Genuine server errors (e.g.
+    // auth/internal-error, missing credentials) still propagate as 500.
+    const code = (err as { code?: string }).code ?? "";
+    if (code.startsWith("auth/") && code !== "auth/internal-error") {
+      throw new Error("unauthenticated");
+    }
+    throw err;
+  }
   return { uid: decoded.uid, email: decoded.email ?? "" };
 }
